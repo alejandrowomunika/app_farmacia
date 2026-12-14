@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../config/api_config.dart';
 import '../widgets/header.dart';
 import '../widgets/footer.dart';
 import '../theme/app_theme.dart';
@@ -85,15 +86,23 @@ class _ContactoState extends State<Contacto> {
     }
   }
 
+  String _encodeQueryParameters(Map<String, String> params) {
+    return params.entries
+        .map(
+          (e) =>
+              '${Uri.encodeComponent(e.key)}=${Uri.encodeComponent(e.value)}',
+        )
+        .join('&');
+  }
+
   Future<void> _enviarEmail() async {
     final Uri emailUri = Uri(
       scheme: 'mailto',
-      path: 'farmaciaguerrerocb@gmail.com',
-      queryParameters: {'subject': 'Consulta desde la App'},
+      path: ApiConfig.contactEmail,
+      query: _encodeQueryParameters({'subject': 'Consulta desde la App'}),
     );
-    if (await canLaunchUrl(emailUri)) {
-      await launchUrl(emailUri);
-    } else {
+    final launched = await launchUrl(emailUri);
+    if (!launched && mounted) {
       _mostrarSnackBar('No se pudo abrir el email', isError: true);
     }
   }
@@ -139,24 +148,65 @@ class _ContactoState extends State<Contacto> {
 
     setState(() => _isLoading = true);
 
-    // Simular envío
-    await Future.delayed(const Duration(seconds: 2));
+    try {
+      final nombre = _nombreController.text.trim();
+      final email = _emailController.text.trim();
+      final telefono = _telefonoController.text.trim();
+      final asunto = _asuntoController.text.trim();
+      final mensaje = _mensajeController.text.trim();
 
-    if (!mounted) return;
+      final bodyLines = [
+        'Nombre: $nombre',
+        'Correo: $email',
+        if (telefono.isNotEmpty) 'Teléfono: $telefono',
+        'Motivo: $_selectedMotivo',
+        '',
+        'Mensaje:',
+        mensaje,
+      ].join('\n');
 
-    setState(() => _isLoading = false);
+      final Uri mailUri = Uri(
+        scheme: 'mailto',
+        path: ApiConfig.contactEmail,
+        query: _encodeQueryParameters({
+          'subject': '[$_selectedMotivo] $asunto',
+          'body': bodyLines,
+        }),
+      );
 
-    // Limpiar formulario
-    _nombreController.clear();
-    _emailController.clear();
-    _telefonoController.clear();
-    _asuntoController.clear();
-    _mensajeController.clear();
-    setState(() => _selectedMotivo = null);
+      final launched = await launchUrl(mailUri);
 
-    _mostrarSnackBar(
-      '¡Mensaje enviado correctamente! Te responderemos pronto.',
-    );
+      if (!mounted) return;
+
+      if (launched) {
+        _nombreController.clear();
+        _emailController.clear();
+        _telefonoController.clear();
+        _asuntoController.clear();
+        _mensajeController.clear();
+        setState(() => _selectedMotivo = null);
+
+        _mostrarSnackBar(
+          'Se ha abierto tu correo listo para enviar a ${ApiConfig.contactEmail}.',
+        );
+      } else {
+        _mostrarSnackBar(
+          'No se encontró una app de correo. Escríbenos a ${ApiConfig.contactEmail}',
+          isError: true,
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        _mostrarSnackBar(
+          'No se pudo abrir el correo. Escríbenos a ${ApiConfig.contactEmail}',
+          isError: true,
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
+    }
   }
 
   void _mostrarSnackBar(String mensaje, {bool isError = false}) {

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:http/http.dart' as http;
+import '../config/api_config.dart';
 import '../widgets/auto_text.dart';
 import '../theme/app_theme.dart';
 import '../data/cart.dart';
@@ -25,10 +26,9 @@ class _ScannerPageState extends State<ScannerPage> {
   bool _isFlashOn = false;
   String? _lastScannedCode;
   Map<String, dynamic>? _foundProduct;
-  String? _errorMessage;
 
-  final String baseUrl = "https://www.farmaciaguerrerozieza.com";
-  final String apiKey = "CGVBYEAKW3KG46ZY4JQWT8Q8433F6YBS";
+  String get baseUrl => ApiConfig.baseUrl;
+  String get apiKey => ApiConfig.apiKey;
 
   @override
   void initState() {
@@ -72,7 +72,6 @@ class _ScannerPageState extends State<ScannerPage> {
       _isScanning = false;
       _isSearching = true;
       _lastScannedCode = code;
-      _errorMessage = null;
       _foundProduct = null;
     });
 
@@ -90,20 +89,28 @@ class _ScannerPageState extends State<ScannerPage> {
         "$baseUrl/api/products?ws_key=$apiKey&output_format=JSON&display=full&filter[ean13]=$ean",
       );
 
-      final response = await http.get(url);
+      final response = await http.get(url).timeout(ApiConfig.defaultTimeout);
 
       if (!mounted) return;
 
       if (response.statusCode == 200) {
         final decoded = jsonDecode(response.body);
-        final List products = decoded["products"] ?? [];
+        final List products = ApiConfig.extractPrestashopList(
+          decoded,
+          "products",
+          "product",
+        );
 
         if (products.isNotEmpty) {
           // Producto encontrado
-          final product = products.first;
+          final product = products.first as Map<String, dynamic>;
+          final parsed = _parseProduct(product);
+          final stock = await ApiConfig.getAvailableStock(parsed["id"] as int);
+          if (!mounted) return;
+          parsed["stock"] = stock;
 
           setState(() {
-            _foundProduct = _parseProduct(product);
+            _foundProduct = parsed;
             _isSearching = false;
           });
 
@@ -112,22 +119,20 @@ class _ScannerPageState extends State<ScannerPage> {
         } else {
           // Producto no encontrado
           setState(() {
-            _errorMessage = "Producto no encontrado";
             _isSearching = false;
           });
           _showNotFoundModal(ean);
         }
       } else {
         setState(() {
-          _errorMessage = "Error de conexión";
           _isSearching = false;
         });
         _showErrorModal();
       }
     } catch (e) {
       debugPrint("Error buscando producto: $e");
+      if (!mounted) return;
       setState(() {
-        _errorMessage = "Error al buscar";
         _isSearching = false;
       });
       _showErrorModal();
@@ -417,7 +422,6 @@ class _ScannerPageState extends State<ScannerPage> {
       _isSearching = false;
       _lastScannedCode = null;
       _foundProduct = null;
-      _errorMessage = null;
     });
   }
 
@@ -432,12 +436,41 @@ class _ScannerPageState extends State<ScannerPage> {
   }
 
   // ═══════════════════════════════════════════════════════════
-  // AÑADIR AL CARRITO
+  // AÑADIR AL CARRITO (SOLO VALIDACIÓN DE LECTURA DE STOCK)
   // ═══════════════════════════════════════════════════════════
-  void _addToCart(Map<String, dynamic> product) {
-    Cart.addItem(
+  Future<void> _addToCart(Map<String, dynamic> product) async {
+    final int productId = product["id"] as int;
+    final int availableStock = (product["stock"] as int?) ?? 0;
+
+    await Cart.loadCart();
+    final int inCart = Cart.quantityOf(productId);
+
+    if (!mounted) return;
+
+    if (availableStock <= 0 || inCart >= availableStock) {
+      Navigator.pop(context);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: AutoText(
+            availableStock <= 0
+                ? "Este producto está agotado actualmente."
+                : "Ya tienes el máximo disponible ($availableStock ud.) en tu carrito.",
+            style: AppText.body.copyWith(color: AppColors.white),
+          ),
+          backgroundColor: Colors.orange.shade700,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          margin: const EdgeInsets.all(16),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+      _resetScanner();
+      return;
+    }
+
+    await Cart.addItem(
       CartItem(
-        id: product["id"],
+        id: productId,
         name: product["name"],
         priceTaxExcl: product["price"],
         priceTaxIncl: product["priceWithTax"],
@@ -446,6 +479,8 @@ class _ScannerPageState extends State<ScannerPage> {
         image: product["image"],
       ),
     );
+
+    if (!mounted) return;
 
     Navigator.pop(context); // Cerrar modal
 
@@ -929,6 +964,8 @@ class _ProductFoundModal extends StatelessWidget {
     final double priceWithTax = product["priceWithTax"] ?? 0.0;
     final String imageUrl = product["image"] ?? "";
     final String ean = product["ean"] ?? "";
+    final int stock = (product["stock"] as int?) ?? 0;
+    final bool isAvailable = stock > 0;
 
     return Container(
       decoration: const BoxDecoration(
@@ -1083,17 +1120,23 @@ class _ProductFoundModal extends StatelessWidget {
                   width: double.infinity,
                   height: 52,
                   child: ElevatedButton.icon(
-                    onPressed: onAddToCart,
+                    onPressed: isAvailable ? onAddToCart : null,
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.green600,
+                      backgroundColor: isAvailable
+                          ? AppColors.green600
+                          : Colors.grey.shade400,
                       foregroundColor: AppColors.white,
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(14),
                       ),
                     ),
-                    icon: const Icon(Icons.add_shopping_cart_rounded),
+                    icon: Icon(
+                      isAvailable
+                          ? Icons.add_shopping_cart_rounded
+                          : Icons.block_outlined,
+                    ),
                     label: AutoText(
-                      "Añadir al carrito",
+                      isAvailable ? "Añadir al carrito" : "Agotado",
                       style: AppText.button.copyWith(fontSize: 16),
                     ),
                   ),

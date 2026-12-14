@@ -1,10 +1,8 @@
 import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
 import '../theme/app_theme.dart';
 import '../pages/scanner_page.dart';
 import '../widgets/language_selector.dart';
 import '../widgets/auto_text.dart';
-import '../providers/language_provider.dart';
 
 class MenuDrawer extends StatefulWidget {
   const MenuDrawer({super.key});
@@ -61,8 +59,8 @@ class _MenuDrawerState extends State<MenuDrawer> {
                           onTap: () => _navigateTo(context, '/tienda'),
                         ),
                         _MenuLink(
-                          icon: Icons.chat_rounded,
-                          label: "Chat",
+                          icon: Icons.support_agent_rounded,
+                          label: "Atención farmacéutica",
                           onTap: () => _navigateTo(context, '/chat'),
                         ),
                         _MenuLink(

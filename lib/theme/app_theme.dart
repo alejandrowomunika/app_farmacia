@@ -64,36 +64,29 @@ class AppText {
     fontSize: 22,
     fontWeight: FontWeight.bold,
     color: AppColors.textDark,
-    fontFamily: 'Mulish',
   );
 
   static const TextStyle subtitle = TextStyle(
     fontSize: 18,
     fontWeight: FontWeight.w600,
     color: AppColors.textDark,
-    fontFamily: 'Mulish',
   );
 
   static const TextStyle body = TextStyle(
     fontSize: 16,
     color: AppColors.textDark,
-    fontFamily: 'Mulish',
   );
 
   static const TextStyle small = TextStyle(
     fontSize: 12,
     color: AppColors.textDark,
-    fontFamily: 'Mulish',
   );
 
   static const TextStyle button = TextStyle(
     fontSize: 16,
     fontWeight: FontWeight.bold,
     color: AppColors.white,
-    fontFamily: 'Mulish',
   );
-
-  
 }
 
 /// ✅ SOMBRAS Y RADIOS

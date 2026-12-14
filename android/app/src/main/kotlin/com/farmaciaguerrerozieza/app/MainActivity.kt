@@ -1,4 +1,4 @@
-package com.example.app_farmacia
+package com.farmaciaguerrerozieza.app
 
 import io.flutter.embedding.android.FlutterActivity
 

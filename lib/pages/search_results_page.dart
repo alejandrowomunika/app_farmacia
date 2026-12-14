@@ -1,9 +1,8 @@
-import 'dart:convert';
-import 'dart:math';
+import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'package:cached_network_image/cached_network_image.dart';
 
+import '../config/api_config.dart';
 import '../widgets/header.dart';
 import '../widgets/footer.dart';
 import '../theme/app_theme.dart';
@@ -23,223 +22,136 @@ class _SearchResultsPageState extends State<SearchResultsPage> {
   final TextEditingController _searchController = TextEditingController();
   final FocusNode _searchFocusNode = FocusNode();
 
-  List<Map<String, dynamic>> _allProducts = [];
   List<Map<String, dynamic>> _filteredProducts = [];
   String _searchText = '';
   bool _isLoading = true;
+  bool _isLoadingMore = false;
+  bool _hasMore = false;
   bool _error = false;
   int selectedIndex = 1;
 
-  // Control de paginación
-  int _visibleCount = 10;
-  static const int _loadMoreStep = 10;
-
-  final String baseUrl = "https://www.farmaciaguerrerozieza.com";
-  final String apiKey = "CGVBYEAKW3KG46ZY4JQWT8Q8433F6YBS";
+  // Paginación real en servidor sobre todo el catálogo
+  static const int _pageSize = 30;
+  int _offset = 0;
+  Timer? _debounce;
+  int _searchRequestId = 0;
 
   @override
   void initState() {
     super.initState();
     _searchText = widget.query;
     _searchController.text = widget.query;
-    _loadProducts();
+    _loadProducts(reset: true);
   }
 
   @override
   void dispose() {
+    _debounce?.cancel();
     _searchController.dispose();
     _searchFocusNode.dispose();
     super.dispose();
   }
 
   // ═══════════════════════════════════════════════════════════
-  // CARGAR TODOS LOS PRODUCTOS Y SU STOCK
+  // BUSCAR PRODUCTOS EN TODO EL CATÁLOGO CON PAGINACIÓN
   // ═══════════════════════════════════════════════════════════
-  Future<void> _loadProducts() async {
-    setState(() {
-      _isLoading = true;
-      _error = false;
-    });
-
-    try {
-      // ════════════════════════════════════════════════════════
-      // PASO 1: Cargar todos los stocks disponibles
-      // ════════════════════════════════════════════════════════
-      Map<int, int> stockMap = {};
-
-      final stockUrl = Uri.parse(
-        "$baseUrl/api/stock_availables?ws_key=$apiKey&output_format=JSON&display=[id_product,quantity]",
-      );
-
-      final stockResponse = await http.get(stockUrl);
-
-      if (stockResponse.statusCode == 200) {
-        final stockData = jsonDecode(stockResponse.body);
-        final List stocks = stockData["stock_availables"] ?? [];
-
-        for (var stock in stocks) {
-          final productId =
-              int.tryParse(stock["id_product"]?.toString() ?? "0") ?? 0;
-          final quantity =
-              int.tryParse(stock["quantity"]?.toString() ?? "0") ?? 0;
-
-          // Guardamos el stock (suma si hay múltiples entradas por producto)
-          if (stockMap.containsKey(productId)) {
-            stockMap[productId] = stockMap[productId]! + quantity;
-          } else {
-            stockMap[productId] = quantity;
-          }
-        }
-      }
-
-      // ════════════════════════════════════════════════════════
-      // PASO 2: Cargar todos los productos
-      // ════════════════════════════════════════════════════════
-      final url = Uri.parse(
-        "$baseUrl/api/products?ws_key=$apiKey&output_format=JSON&display=[id,name,price,id_default_image,id_tax_rules_group]&filter[active]=1&limit=500",
-      );
-
-      final response = await http.get(url);
-
-      if (!mounted) return;
-
-      if (response.statusCode == 200) {
-        final decoded = jsonDecode(response.body);
-        final List products = decoded["products"] ?? [];
-
-        List<Map<String, dynamic>> results = [];
-
-        for (var product in products) {
-          final int id = int.tryParse(product["id"].toString()) ?? 0;
-          final String name = _extractName(product["name"]);
-
-          double price = 0.0;
-          if (product["price"] is String) {
-            price = double.tryParse(product["price"]) ?? 0.0;
-          } else if (product["price"] is num) {
-            price = product["price"].toDouble();
-          }
-
-          // Calcular IVA
-          final taxGroupId = product["id_tax_rules_group"]?.toString() ?? "0";
-          double taxRate = 0;
-          switch (taxGroupId) {
-            case "1":
-              taxRate = 4;
-              break;
-            case "2":
-              taxRate = 10;
-              break;
-            case "3":
-              taxRate = 21;
-              break;
-          }
-          final double priceWithTax = price * (1 + taxRate / 100);
-
-          final String imageId = product["id_default_image"]?.toString() ?? "";
-          String imageUrl = _buildImageUrl(imageId);
-
-          // ════════════════════════════════════════════════════════
-          // OBTENER DISPONIBILIDAD DEL STOCK
-          // ════════════════════════════════════════════════════════
-          final int stockQuantity = stockMap[id] ?? 0;
-          final bool isAvailable = stockQuantity > 0;
-
-          results.add({
-            "id": id,
-            "name": name,
-            "price": priceWithTax,
-            "image": imageUrl,
-            "isAvailable": isAvailable,
-            "stockQuantity": stockQuantity,
-          });
-        }
-
-        setState(() {
-          _allProducts = results;
-          _isLoading = false;
-        });
-
-        // Aplicar filtro inicial
-        _applyFilter();
-      } else {
-        setState(() {
-          _error = true;
-          _isLoading = false;
-        });
-      }
-    } catch (e) {
-      debugPrint("Error cargando productos: $e");
-      setState(() {
-        _error = true;
-        _isLoading = false;
-      });
-    }
-  }
-
-  String _extractName(dynamic name) {
-    if (name == null) return "Sin nombre";
-    if (name is String) return name;
-    if (name is Map) {
-      if (name['language'] is List && (name['language'] as List).isNotEmpty) {
-        return name['language'][0]['value']?.toString() ?? "Sin nombre";
-      }
-      if (name['language'] is Map) {
-        return name['language']['value']?.toString() ?? "Sin nombre";
-      }
-    }
-    return name.toString();
-  }
-
-  String _buildImageUrl(String imageId) {
-    if (imageId.isEmpty) return "";
-    final digits = imageId.split('');
-    final path = digits.join('/');
-    return "$baseUrl/img/p/$path/$imageId-home_default.jpg";
-  }
-
-  // ═══════════════════════════════════════════════════════════
-  // FILTRAR PRODUCTOS LOCALMENTE
-  // ═══════════════════════════════════════════════════════════
-  void _applyFilter() {
-    if (_searchText.isEmpty) {
+  Future<void> _loadProducts({bool reset = true}) async {
+    final query = _searchText.trim();
+    if (query.isEmpty) {
       setState(() {
         _filteredProducts = [];
-        _visibleCount = 10;
+        _isLoading = false;
+        _isLoadingMore = false;
+        _hasMore = false;
+        _error = false;
       });
       return;
     }
 
-    final queryLower = _searchText.toLowerCase().trim();
-    final filtered = _allProducts.where((p) {
-      final name = (p["name"] ?? "").toString().toLowerCase();
-      return name.contains(queryLower);
-    }).toList();
+    if (reset) {
+      _offset = 0;
+      setState(() {
+        _isLoading = true;
+        _error = false;
+        _hasMore = false;
+      });
+    } else {
+      if (_isLoadingMore || !_hasMore) return;
+      setState(() => _isLoadingMore = true);
+    }
 
-    setState(() {
-      _filteredProducts = filtered;
-      _visibleCount = min(10, filtered.length);
-    });
+    final currentRequestId = ++_searchRequestId;
+
+    try {
+      final page = await ApiConfig.searchProducts(
+        query: query,
+        offset: _offset,
+        limit: _pageSize,
+      );
+
+      if (!mounted || currentRequestId != _searchRequestId) return;
+
+      setState(() {
+        if (reset) {
+          _filteredProducts = page;
+        } else {
+          final existingIds = _filteredProducts.map((p) => p['id']).toSet();
+          for (final item in page) {
+            if (!existingIds.contains(item['id'])) {
+              _filteredProducts.add(item);
+            }
+          }
+        }
+        _offset += page.length;
+        _hasMore = page.length == _pageSize;
+        _isLoading = false;
+        _isLoadingMore = false;
+      });
+    } catch (e) {
+      debugPrint("Error cargando productos: $e");
+      if (!mounted || currentRequestId != _searchRequestId) return;
+      setState(() {
+        if (reset) _error = true;
+        _isLoading = false;
+        _isLoadingMore = false;
+      });
+    }
   }
 
   void _onSearchChanged(String query) {
+    _debounce?.cancel();
     setState(() => _searchText = query);
-    _applyFilter();
+
+    if (query.trim().isEmpty) {
+      setState(() {
+        _filteredProducts = [];
+        _hasMore = false;
+        _isLoading = false;
+      });
+      return;
+    }
+
+    _debounce = Timer(const Duration(milliseconds: 350), () {
+      _loadProducts(reset: true);
+    });
   }
 
   void _clearSearch() {
+    _debounce?.cancel();
     _searchController.clear();
     setState(() {
       _searchText = '';
       _filteredProducts = [];
-      _visibleCount = 10;
+      _hasMore = false;
+      _isLoading = false;
     });
   }
 
   void _resetToOriginalSearch() {
+    _debounce?.cancel();
     _searchController.text = widget.query;
     setState(() => _searchText = widget.query);
-    _applyFilter();
+    _loadProducts(reset: true);
   }
 
   // ═══════════════════════════════════════════════════════════
@@ -438,8 +350,8 @@ class _SearchResultsPageState extends State<SearchResultsPage> {
         Expanded(
           child: Text(
             hasModifiedSearch
-                ? "${_filteredProducts.length} resultado${_filteredProducts.length != 1 ? 's' : ''} para \"$_searchText\""
-                : "Mostrando ${min(_visibleCount, _filteredProducts.length)} de ${_filteredProducts.length}",
+                ? "${_filteredProducts.length}${_hasMore ? '+' : ''} resultado${_filteredProducts.length != 1 ? 's' : ''} para \"$_searchText\""
+                : "Mostrando ${_filteredProducts.length}${_hasMore ? '+' : ''} producto${_filteredProducts.length != 1 ? 's' : ''}",
             style: AppText.small.copyWith(
               color: AppColors.textDark.withOpacity(0.6),
             ),
@@ -533,7 +445,7 @@ class _SearchResultsPageState extends State<SearchResultsPage> {
             ),
             const SizedBox(height: 20),
             ElevatedButton.icon(
-              onPressed: _loadProducts,
+              onPressed: () => _loadProducts(reset: true),
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppColors.green500,
                 foregroundColor: AppColors.white,
@@ -612,11 +524,8 @@ class _SearchResultsPageState extends State<SearchResultsPage> {
   // WIDGET: LISTA DE PRODUCTOS
   // ═══════════════════════════════════════════════════════════
   Widget _buildProductList() {
-    final visibleProducts = _filteredProducts.take(_visibleCount).toList();
-    final hasMore = _visibleCount < _filteredProducts.length;
-
     return RefreshIndicator(
-      onRefresh: _loadProducts,
+      onRefresh: () => _loadProducts(reset: true),
       color: AppColors.green500,
       child: CustomScrollView(
         physics: const BouncingScrollPhysics(
@@ -633,7 +542,7 @@ class _SearchResultsPageState extends State<SearchResultsPage> {
                 childAspectRatio: 0.72,
               ),
               delegate: SliverChildBuilderDelegate((context, index) {
-                final product = visibleProducts[index];
+                final product = _filteredProducts[index];
                 return _ProductCard(
                   id: product["id"].toString(),
                   name: product["name"] ?? "",
@@ -641,22 +550,20 @@ class _SearchResultsPageState extends State<SearchResultsPage> {
                   image: product["image"] ?? "",
                   isAvailable: product["isAvailable"] ?? true,
                 );
-              }, childCount: visibleProducts.length),
+              }, childCount: _filteredProducts.length),
             ),
           ),
-          if (hasMore) SliverToBoxAdapter(child: _buildLoadMoreButton()),
-          const SliverToBoxAdapter(child: SizedBox(height: 20)),
+          if (_hasMore) SliverToBoxAdapter(child: _buildLoadMoreButton()),
+          const SliverToBoxAdapter(child: SizedBox(height: 100)),
         ],
       ),
     );
   }
 
   // ═══════════════════════════════════════════════════════════
-  // WIDGET: BOTÓN "VER MÁS"
+  // WIDGET: BOTÓN "VER MÁS" (CARGA SIGUIENTE PÁGINA DEL SERVIDOR)
   // ═══════════════════════════════════════════════════════════
   Widget _buildLoadMoreButton() {
-    final remaining = _filteredProducts.length - _visibleCount;
-
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       child: Container(
@@ -676,53 +583,38 @@ class _SearchResultsPageState extends State<SearchResultsPage> {
         child: Material(
           color: Colors.transparent,
           child: InkWell(
-            onTap: () {
-              setState(() {
-                _visibleCount = min(
-                  _visibleCount + _loadMoreStep,
-                  _filteredProducts.length,
-                );
-              });
-            },
+            onTap: _isLoadingMore ? null : () => _loadProducts(reset: false),
             borderRadius: BorderRadius.circular(14),
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 16),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const Icon(
-                    Icons.expand_more_rounded,
-                    color: AppColors.green600,
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    "Ver más productos",
-                    style: AppText.body.copyWith(
-                      color: AppColors.green600,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: AppColors.green100,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(
-                      "+$remaining",
-                      style: AppText.small.copyWith(
-                        color: AppColors.green600,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 11,
+              child: _isLoadingMore
+                  ? const Center(
+                      child: SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: CircularProgressIndicator(
+                          color: AppColors.green600,
+                          strokeWidth: 2.5,
+                        ),
                       ),
+                    )
+                  : Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Icon(
+                          Icons.expand_more_rounded,
+                          color: AppColors.green600,
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          "Ver más productos",
+                          style: AppText.body.copyWith(
+                            color: AppColors.green600,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
                     ),
-                  ),
-                ],
-              ),
             ),
           ),
         ),

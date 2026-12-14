@@ -1,11 +1,8 @@
 import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
-import 'package:translator/translator.dart';
 import '../widgets/header.dart';
 import '../widgets/footer.dart';
 import '../theme/app_theme.dart';
 import '../widgets/auto_text.dart';
-import '../providers/language_provider.dart';
 import '../widgets/auto_formatted_text.dart';
 import '../pages/scanner_page.dart';
 
@@ -169,6 +166,7 @@ Para cualquier duda, consulta o sugerencia sobre este Aviso Legal, puede ponerse
       bottomNavigationBar: AppFooter(
         currentIndex: selectedIndex,
         onTap: onFooterTap,
+        onScanTap: _openScanner,
       ),
     );
   }

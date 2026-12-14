@@ -28,15 +28,20 @@
 		<string>LaunchScreen</string>
 		<key>UIMainStoryboardFile</key>
 		<string>Main</string>
-		<key>NSMicrophoneUsageDescription</key>
-		<string>El chatbot necesita acceso al micrófono para funciones de voz</string>
-		<key>io.flutter.embedded_views_preview</key>
-		<true/>
 		<!-- ═══════════════════════════════════════════════ -->
 		<!-- PERMISOS PARA CÁMARA (ESCÁNER) -->
 		<!-- ═══════════════════════════════════════════════ -->
 		<key>NSCameraUsageDescription</key>
 		<string>Necesitamos acceso a la cámara para escanear códigos de barras de productos</string>
+		<key>ITSAppUsesNonExemptEncryption</key>
+		<false/>
+		<key>LSApplicationQueriesSchemes</key>
+		<array>
+			<string>https</string>
+			<string>http</string>
+			<string>tel</string>
+			<string>mailto</string>
+		</array>
 
 		<key>UISupportedInterfaceOrientations</key>
 		<array>

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import '../config/api_config.dart';
 import '../widgets/auto_text.dart';
 import '../widgets/header.dart';
 import '../widgets/footer.dart';
@@ -24,25 +25,15 @@ class _CarritoPageState extends State<CarritoPage> {
   bool _isCheckoutCollapsed = false;
 
   Map<int, int> _stockDisponible = {};
-  Set<int> _processingItems = {};
+  final Set<int> _processingItems = {};
 
   final ScrollController _scrollController = ScrollController();
   bool _showScrollToTop = false;
-
-  final String apiKey = "CGVBYEAKW3KG46ZY4JQWT8Q8433F6YBS";
-  final String appSecretKey = "FarmaciaGuerrero_App_25_SecretKey_X7k9m2";
 
   @override
   void initState() {
     super.initState();
     _scrollController.addListener(_onScroll);
-
-    Cart.onSessionExpired = (items) async {
-      for (final item in items) {
-        await _sumarStockOfItem(item, item.quantity);
-      }
-    };
-
     _loadCart();
   }
 
@@ -78,38 +69,18 @@ class _CarritoPageState extends State<CarritoPage> {
   }
 
   Future<void> _loadAllStock() async {
-    for (final item in Cart.items) {
-      final stock = await _getAvailableStock(item.id);
-      if (mounted) {
-        setState(() {
-          _stockDisponible[item.id] = stock;
-        });
-      }
+    if (Cart.items.isEmpty) {
+      _stockDisponible = {};
+      return;
     }
-  }
 
-  Future<int> _getAvailableStock(int productId) async {
-    final url = Uri.parse(
-      "https://www.farmaciaguerrerozieza.com/api/stock_availables"
-      "?ws_key=$apiKey&output_format=JSON&display=full&filter[id_product]=$productId",
-    );
-
-    try {
-      final res = await http.get(url);
-      if (res.statusCode == 200) {
-        final data = jsonDecode(res.body);
-        if (data["stock_availables"] != null &&
-            data["stock_availables"].isNotEmpty) {
-          return int.tryParse(
-                data["stock_availables"][0]["quantity"].toString(),
-              ) ??
-              0;
-        }
-      }
-    } catch (e) {
-      debugPrint("Error obteniendo stock: $e");
+    final ids = Cart.items.map((item) => item.id).toList();
+    final stocks = await ApiConfig.getStocksForProducts(ids);
+    if (mounted) {
+      setState(() {
+        _stockDisponible = stocks;
+      });
     }
-    return 0;
   }
 
   void onFooterTap(int index) {
@@ -133,125 +104,7 @@ class _CarritoPageState extends State<CarritoPage> {
   }
 
   // ═══════════════════════════════════════════════════════════
-  // STOCK MANAGEMENT
-  // ═══════════════════════════════════════════════════════════
-  Future<Map<String, dynamic>?> _loadStockOfItem(int productId) async {
-    final url = Uri.parse(
-      "https://www.farmaciaguerrerozieza.com/api/stock_availables"
-      "?ws_key=$apiKey&output_format=JSON&display=full&filter[id_product]=$productId",
-    );
-
-    try {
-      final res = await http.get(url);
-      if (res.statusCode == 200) {
-        final data = jsonDecode(res.body);
-        if (data["stock_availables"] != null &&
-            data["stock_availables"].isNotEmpty) {
-          return data["stock_availables"][0];
-        }
-      }
-    } catch (e) {
-      debugPrint("Error cargando stock: $e");
-    }
-    return null;
-  }
-
-  Future<bool> _sumarStockOfItem(CartItem item, int amount) async {
-    final stock = await _loadStockOfItem(item.id);
-    if (stock == null) return false;
-
-    final currentStock = int.tryParse(stock["quantity"].toString()) ?? 0;
-    final newQuantity = currentStock + amount;
-
-    final xmlBody =
-        '''
-<?xml version="1.0" encoding="UTF-8"?>
-<prestashop xmlns:xlink="http://www.w3.org/1999/xlink">
-  <stock_available>
-    <id><![CDATA[${stock["id"]}]]></id>
-    <id_product><![CDATA[${stock["id_product"]}]]></id_product>
-    <id_product_attribute><![CDATA[${stock["id_product_attribute"]}]]></id_product_attribute>
-    <id_shop><![CDATA[${stock["id_shop"]}]]></id_shop>
-    <id_shop_group><![CDATA[${stock["id_shop_group"]}]]></id_shop_group>
-    <quantity><![CDATA[$newQuantity]]></quantity>
-    <depends_on_stock><![CDATA[${stock["depends_on_stock"]}]]></depends_on_stock>
-    <out_of_stock><![CDATA[${stock["out_of_stock"]}]]></out_of_stock>
-    <location><![CDATA[${stock["location"] ?? ""}]]></location>
-  </stock_available>
-</prestashop>
-''';
-
-    final url = Uri.parse(
-      "https://www.farmaciaguerrerozieza.com/api/stock_availables/${stock["id"]}?ws_key=$apiKey",
-    );
-
-    try {
-      final res = await http.put(
-        url,
-        headers: {"Content-Type": "application/xml"},
-        body: xmlBody,
-      );
-
-      if (res.statusCode == 200 || res.statusCode == 201) {
-        _stockDisponible[item.id] = newQuantity;
-        return true;
-      }
-    } catch (e) {
-      debugPrint("Error actualizando stock: $e");
-    }
-    return false;
-  }
-
-  Future<bool> _restarStockOfItem(CartItem item, int amount) async {
-    final stock = await _loadStockOfItem(item.id);
-    if (stock == null) return false;
-
-    final currentStock = int.tryParse(stock["quantity"].toString()) ?? 0;
-    if (currentStock < amount) return false;
-
-    final newQuantity = currentStock - amount;
-
-    final xmlBody =
-        '''
-<?xml version="1.0" encoding="UTF-8"?>
-<prestashop xmlns:xlink="http://www.w3.org/1999/xlink">
-  <stock_available>
-    <id><![CDATA[${stock["id"]}]]></id>
-    <id_product><![CDATA[${stock["id_product"]}]]></id_product>
-    <id_product_attribute><![CDATA[${stock["id_product_attribute"]}]]></id_product_attribute>
-    <id_shop><![CDATA[${stock["id_shop"]}]]></id_shop>
-    <id_shop_group><![CDATA[${stock["id_shop_group"]}]]></id_shop_group>
-    <quantity><![CDATA[$newQuantity]]></quantity>
-    <depends_on_stock><![CDATA[${stock["depends_on_stock"]}]]></depends_on_stock>
-    <out_of_stock><![CDATA[${stock["out_of_stock"]}]]></out_of_stock>
-    <location><![CDATA[${stock["location"] ?? ""}]]></location>
-  </stock_available>
-</prestashop>
-''';
-
-    final url = Uri.parse(
-      "https://www.farmaciaguerrerozieza.com/api/stock_availables/${stock["id"]}?ws_key=$apiKey",
-    );
-
-    try {
-      final res = await http.put(
-        url,
-        headers: {"Content-Type": "application/xml"},
-        body: xmlBody,
-      );
-
-      if (res.statusCode == 200 || res.statusCode == 201) {
-        _stockDisponible[item.id] = newQuantity;
-        return true;
-      }
-    } catch (e) {
-      debugPrint("Error actualizando stock: $e");
-    }
-    return false;
-  }
-
-  // ═══════════════════════════════════════════════════════════
-  // ACCIONES DEL CARRITO
+  // ACCIONES DEL CARRITO (SOLO LECTURA DE STOCK EN PRESTASHOP)
   // ═══════════════════════════════════════════════════════════
   Future<void> _incrementItem(CartItem item) async {
     if (_processingItems.contains(item.id)) return;
@@ -259,24 +112,24 @@ class _CarritoPageState extends State<CarritoPage> {
     setState(() => _processingItems.add(item.id));
 
     try {
-      final stockActual = await _getAvailableStock(item.id);
+      final stockActual = await ApiConfig.getAvailableStock(item.id);
+      if (!mounted) return;
 
-      if (stockActual <= 0) {
-        _showWarningSnackBar("No hay más stock disponible");
+      setState(() {
+        _stockDisponible[item.id] = stockActual;
+      });
+
+      if (item.quantity >= stockActual) {
+        _showWarningSnackBar(
+          stockActual <= 0
+              ? "Este producto está agotado"
+              : "Solo quedan $stockActual unidades en stock",
+        );
         return;
       }
 
-      final success = await _restarStockOfItem(item, 1);
-
-      if (success) {
-        setState(() {
-          item.quantity++;
-          _stockDisponible[item.id] = stockActual - 1;
-        });
-        await Cart.saveCart();
-      } else {
-        _showWarningSnackBar("No se pudo añadir más unidades");
-      }
+      await Cart.updateQuantity(item.id, item.quantity + 1);
+      if (mounted) setState(() {});
     } catch (e) {
       _showErrorSnackBar("Error al actualizar cantidad");
     } finally {
@@ -297,17 +150,8 @@ class _CarritoPageState extends State<CarritoPage> {
     setState(() => _processingItems.add(item.id));
 
     try {
-      final success = await _sumarStockOfItem(item, 1);
-
-      if (success) {
-        setState(() {
-          item.quantity--;
-          _stockDisponible[item.id] = (_stockDisponible[item.id] ?? 0) + 1;
-        });
-        await Cart.saveCart();
-      } else {
-        _showErrorSnackBar("Error al actualizar cantidad");
-      }
+      await Cart.updateQuantity(item.id, item.quantity - 1);
+      if (mounted) setState(() {});
     } catch (e) {
       _showErrorSnackBar("Error al actualizar cantidad");
     } finally {
@@ -321,9 +165,7 @@ class _CarritoPageState extends State<CarritoPage> {
     setState(() => _processingItems.add(item.id));
 
     try {
-      await _sumarStockOfItem(item, item.quantity);
-      Cart.removeItem(item.id);
-      await Cart.saveCart();
+      await Cart.removeItem(item.id);
 
       if (mounted) {
         setState(() {
@@ -344,12 +186,7 @@ class _CarritoPageState extends State<CarritoPage> {
     setState(() => _isProcessing = true);
 
     try {
-      for (final item in Cart.items) {
-        await _sumarStockOfItem(item, item.quantity);
-      }
-
-      Cart.clear();
-      await Cart.saveCart();
+      await Cart.clear();
 
       if (mounted) {
         setState(() {
@@ -370,9 +207,7 @@ class _CarritoPageState extends State<CarritoPage> {
   // SINCRONIZAR Y FINALIZAR PEDIDO
   // ═══════════════════════════════════════════════════════════
   Future<Map<String, dynamic>?> _syncCartWithPrestashop() async {
-    final url = Uri.parse(
-      "https://www.farmaciaguerrerozieza.com/api_cart_sync.php",
-    );
+    final url = Uri.parse(ApiConfig.cartSyncUrl);
 
     final products = Cart.items
         .map(
@@ -385,18 +220,23 @@ class _CarritoPageState extends State<CarritoPage> {
         .toList();
 
     try {
-      final response = await http.post(
-        url,
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Api-Key': appSecretKey,
-        },
-        body: jsonEncode({'products': products}),
-      );
+      final response = await http
+          .post(
+            url,
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Api-Key': ApiConfig.appSecretKey,
+            },
+            body: jsonEncode({'products': products}),
+          )
+          .timeout(ApiConfig.defaultTimeout);
 
       if (response.statusCode == 200) {
         return jsonDecode(response.body);
       }
+      debugPrint(
+        "Error sincronizando carrito: HTTP ${response.statusCode} - ${response.body}",
+      );
     } catch (e) {
       debugPrint("Error sincronizando carrito: $e");
     }
@@ -407,16 +247,51 @@ class _CarritoPageState extends State<CarritoPage> {
     setState(() => _isProcessing = true);
 
     try {
+      // 1. Verificar stock real justo antes de sincronizar con PrestaShop
+      await _loadAllStock();
+      for (final item in Cart.items) {
+        final stock = _stockDisponible[item.id] ?? 0;
+        if (stock <= 0) {
+          _showWarningSnackBar(
+            '"${item.name}" se ha agotado. Elimínalo para continuar.',
+          );
+          return;
+        }
+        if (item.quantity > stock) {
+          _showWarningSnackBar(
+            'Solo quedan $stock ud. de "${item.name}". Ajusta la cantidad.',
+          );
+          return;
+        }
+      }
+
+      // 2. Sincronizar carrito con el servidor de PrestaShop
       final result = await _syncCartWithPrestashop();
 
       if (result != null && result['success'] == true) {
         final idCart = result['id_cart'];
         final secureKey = result['secure_key'];
+        final checkoutUrl =
+            (result['checkout_url']?.toString().isNotEmpty ?? false)
+                ? result['checkout_url'].toString()
+                : ApiConfig.appCartWebUrl(idCart, secureKey);
 
-        final url =
-            "https://www.farmaciaguerrerozieza.com/app-carrito?id_cart=$idCart&key=$secureKey";
+        final uri = Uri.parse(checkoutUrl);
 
-        launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+        final launched = await launchUrl(
+          uri,
+          mode: LaunchMode.externalApplication,
+        );
+
+        if (launched) {
+          if (mounted) {
+            _showSuccessSnackBar(
+              "Abriendo la tienda web para finalizar el pago...",
+            );
+          }
+        } else {
+          _showErrorSnackBar("No se pudo abrir el navegador para el pago");
+        }
       } else {
         _showErrorSnackBar(result?['error'] ?? 'No se pudo crear el carrito');
       }
@@ -1505,7 +1380,7 @@ class _CartItemCardState extends State<_CartItemCard> {
   @override
   Widget build(BuildContext context) {
     final double itemTotal = widget.item.priceTaxIncl * widget.item.quantity;
-    final bool canIncrement = widget.stockDisponible > 0;
+    final bool canIncrement = widget.item.quantity < widget.stockDisponible;
 
     return GestureDetector(
       onTapDown: (_) => setState(() => _isPressed = true),
@@ -1654,19 +1529,25 @@ class _CartItemCardState extends State<_CartItemCard> {
                           const SizedBox(height: 8),
 
                           // Indicador de stock
-                          if (widget.stockDisponible > 0 &&
-                              widget.stockDisponible <= 5)
+                          if (widget.stockDisponible == 0)
+                            _buildStockIndicator(
+                              icon: Icons.warning_amber_rounded,
+                              text: "Producto agotado",
+                              color: Colors.red,
+                            )
+                          else if (widget.item.quantity >=
+                              widget.stockDisponible)
+                            _buildStockIndicator(
+                              icon: Icons.warning_amber_rounded,
+                              text:
+                                  "Máx. stock disponible (${widget.stockDisponible})",
+                              color: Colors.orange,
+                            )
+                          else if (widget.stockDisponible <= 5)
                             _buildStockIndicator(
                               icon: Icons.inventory_2_outlined,
                               text: "Quedan ${widget.stockDisponible} en stock",
                               color: Colors.orange,
-                            ),
-
-                          if (widget.stockDisponible == 0)
-                            _buildStockIndicator(
-                              icon: Icons.warning_amber_rounded,
-                              text: "Sin stock adicional",
-                              color: Colors.red,
                             ),
                         ],
                       ),

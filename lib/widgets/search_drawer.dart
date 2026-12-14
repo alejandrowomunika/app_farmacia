@@ -1,13 +1,12 @@
-import 'dart:convert';
+import 'dart:async';
 import 'dart:math';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'package:cached_network_image/cached_network_image.dart';
+import '../config/api_config.dart';
 import '../theme/app_theme.dart';
 import '../pages/producto.dart';
 import '../pages/search_results_page.dart';
 import '../pages/category.dart';
-import '../pages/scanner_page.dart';
 
 import '../widgets/auto_text.dart';
 import '../widgets/translated_text_field.dart';
@@ -24,42 +23,21 @@ class _SearchDrawerState extends State<SearchDrawer> {
   final FocusNode _searchFocusNode = FocusNode();
 
   // ═══════════════════════════════════════════════════════════
-  // PRODUCTOS
+  // PRODUCTOS Y CATEGORÍAS
   // ═══════════════════════════════════════════════════════════
-  List<Map<String, dynamic>> _allProducts = [];
   List<Map<String, dynamic>> _filteredProducts = [];
-  // ═══════════════════════════════════════════════════════════
-  // ABRIR ESCÁNER
-  // ═══════════════════════════════════════════════════════════
-  void _openScanner() {
-    Navigator.pop(context); // Cerrar drawer
-    Navigator.push(
-      context,
-      MaterialPageRoute(builder: (_) => const ScannerPage()),
-    );
-  }
-
-  // ═══════════════════════════════════════════════════════════
-  // CATEGORÍAS
-  // ═══════════════════════════════════════════════════════════
   List<Map<String, dynamic>> _allCategories = [];
   List<Map<String, dynamic>> _filteredCategories = [];
 
   String _searchText = '';
   bool _isLoading = false;
-  bool _hasLoadedData = false;
-
-  // ═══════════════════════════════════════════════════════════
-  // MAPA DE STOCKS
-  // ═══════════════════════════════════════════════════════════
-  Map<int, int> _stockMap = {};
+  bool _hasLoadedCategories = false;
+  Timer? _debounce;
+  int _searchRequestId = 0;
 
   // Control de paginación dentro del drawer
   int _visibleProductCount = 10;
   static const int _loadMoreStep = 5;
-
-  final String baseUrl = "https://www.farmaciaguerrerozieza.com";
-  final String apiKey = "CGVBYEAKW3KG46ZY4JQWT8Q8433F6YBS";
 
   @override
   void initState() {
@@ -67,288 +45,97 @@ class _SearchDrawerState extends State<SearchDrawer> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _searchFocusNode.requestFocus();
     });
+    _loadCategories();
   }
 
   @override
   void dispose() {
+    _debounce?.cancel();
     _searchController.dispose();
     _searchFocusNode.dispose();
     super.dispose();
   }
 
   // ═══════════════════════════════════════════════════════════
-  // CARGAR CATEGORÍAS
+  // CARGAR CATEGORÍAS (CON CACHÉ)
   // ═══════════════════════════════════════════════════════════
   Future<void> _loadCategories() async {
+    if (_hasLoadedCategories) return;
     try {
-      final url = Uri.parse(
-        '$baseUrl/api/categories?ws_key=$apiKey&output_format=JSON&display=[id,name,id_parent]&filter[id_parent]=2&filter[active]=1',
-      );
-
-      final resp = await http.get(url).timeout(const Duration(seconds: 10));
-
+      final categories = await ApiConfig.fetchRootCategories();
       if (!mounted) return;
-
-      if (resp.statusCode == 200) {
-        final jsonData = jsonDecode(resp.body);
-
-        List<dynamic>? items;
-
-        if (jsonData is Map<String, dynamic>) {
-          if (jsonData.containsKey('categories')) {
-            final c = jsonData['categories'];
-            if (c is Map && c.containsKey('category')) {
-              items = c['category'] as List<dynamic>?;
-            } else if (c is List) {
-              items = c;
-            }
-          } else if (jsonData.containsKey('category')) {
-            items = jsonData['category'] as List<dynamic>?;
-          }
-        }
-
-        items ??= [];
-
-        final List<Map<String, dynamic>> parsed = [];
-
-        for (final it in items) {
-          if (it is Map<String, dynamic>) {
-            final id = (it['id'] ?? it['id_category'] ?? it['category_id'])
-                ?.toString();
-            var name = it['name'] ?? it['category_name'];
-
-            // Manejar nombre multilenguaje
-            if (name is Map && name['language'] is List) {
-              name = name['language'][0]['value'] ?? 'Categoría';
-            }
-
-            if (id != null) {
-              final jpg = '$baseUrl/img/c/$id.jpg';
-              final png = '$baseUrl/img/c/$id.png';
-
-              parsed.add({
-                'id': id,
-                'name': name is String ? name : name.toString(),
-                'imageJpg': jpg,
-                'imagePng': png,
-              });
-            }
-          }
-        }
-
-        _allCategories = parsed;
-        debugPrint('✅ Categorías cargadas: ${_allCategories.length}');
-      }
+      _allCategories = categories;
+      _hasLoadedCategories = true;
     } catch (e) {
       debugPrint('❌ Error cargando categorías: $e');
     }
   }
 
   // ═══════════════════════════════════════════════════════════
-  // CARGAR STOCKS
+  // BUSCAR PRODUCTOS EN TODO EL CATÁLOGO (SERVIDOR + DEBOUNCE)
   // ═══════════════════════════════════════════════════════════
-  Future<void> _loadStocks() async {
-    try {
-      final stockUrl = Uri.parse(
-        "$baseUrl/api/stock_availables?ws_key=$apiKey&output_format=JSON&display=[id_product,quantity]",
-      );
+  void _filterAll(String query) {
+    _debounce?.cancel();
 
-      final stockResponse = await http
-          .get(stockUrl)
-          .timeout(const Duration(seconds: 15));
-
-      if (!mounted) return;
-
-      if (stockResponse.statusCode == 200) {
-        final stockData = jsonDecode(stockResponse.body);
-        final List stocks = stockData["stock_availables"] ?? [];
-
-        Map<int, int> tempStockMap = {};
-
-        for (var stock in stocks) {
-          final productId =
-              int.tryParse(stock["id_product"]?.toString() ?? "0") ?? 0;
-          final quantity =
-              int.tryParse(stock["quantity"]?.toString() ?? "0") ?? 0;
-
-          if (tempStockMap.containsKey(productId)) {
-            tempStockMap[productId] = tempStockMap[productId]! + quantity;
-          } else {
-            tempStockMap[productId] = quantity;
-          }
-        }
-
-        _stockMap = tempStockMap;
-        debugPrint('✅ Stocks cargados: ${_stockMap.length} productos');
-      }
-    } catch (e) {
-      debugPrint('❌ Error cargando stocks: $e');
-    }
-  }
-
-  // ═══════════════════════════════════════════════════════════
-  // CARGAR PRODUCTOS
-  // ═══════════════════════════════════════════════════════════
-  Future<void> _loadProducts() async {
-    try {
-      final url = Uri.parse(
-        "$baseUrl/api/products?ws_key=$apiKey&output_format=JSON&display=[id,name,price,id_default_image,id_tax_rules_group]&filter[active]=1&limit=500",
-      );
-
-      final response = await http.get(url);
-
-      if (!mounted) return;
-
-      if (response.statusCode == 200) {
-        final decoded = jsonDecode(response.body);
-        final List products = decoded["products"] ?? [];
-
-        List<Map<String, dynamic>> results = [];
-
-        for (var product in products) {
-          final int id = int.tryParse(product["id"].toString()) ?? 0;
-          final String name = _extractName(product["name"]);
-
-          double price = 0.0;
-          if (product["price"] is String) {
-            price = double.tryParse(product["price"]) ?? 0.0;
-          } else if (product["price"] is num) {
-            price = product["price"].toDouble();
-          }
-
-          final taxGroupId = product["id_tax_rules_group"]?.toString() ?? "0";
-          double taxRate = 0;
-          switch (taxGroupId) {
-            case "1":
-              taxRate = 4;
-              break;
-            case "2":
-              taxRate = 10;
-              break;
-            case "3":
-              taxRate = 21;
-              break;
-          }
-          final double priceWithTax = price * (1 + taxRate / 100);
-
-          final String imageId = product["id_default_image"]?.toString() ?? "";
-          String imageUrl = _buildImageUrl(id, imageId);
-
-          final int stockQuantity = _stockMap[id] ?? 0;
-          final bool isAvailable = stockQuantity > 0;
-
-          results.add({
-            "id": id,
-            "name": name,
-            "price": priceWithTax,
-            "image": imageUrl,
-            "isAvailable": isAvailable,
-            "stockQuantity": stockQuantity,
-          });
-        }
-
-        _allProducts = results;
-        debugPrint('✅ Productos cargados: ${_allProducts.length}');
-      }
-    } catch (e) {
-      debugPrint("❌ Error cargando productos: $e");
-    }
-  }
-
-  // ═══════════════════════════════════════════════════════════
-  // CARGAR TODOS LOS DATOS
-  // ═══════════════════════════════════════════════════════════
-  Future<void> _loadDataIfNeeded() async {
-    if (_hasLoadedData) return;
-
-    setState(() => _isLoading = true);
-
-    try {
-      // Cargar todo en paralelo
-      await Future.wait([_loadCategories(), _loadStocks()]);
-
-      // Cargar productos después de tener los stocks
-      await _loadProducts();
-
-      setState(() {
-        _hasLoadedData = true;
-        _isLoading = false;
-      });
-    } catch (e) {
-      debugPrint("Error cargando datos: $e");
-      setState(() => _isLoading = false);
-    }
-  }
-
-  // ═══════════════════════════════════════════════════════════
-  // EXTRAER NOMBRE (MANEJA FORMATO MULTILENGUAJE)
-  // ═══════════════════════════════════════════════════════════
-  String _extractName(dynamic name) {
-    if (name == null) return "Sin nombre";
-
-    if (name is String) return name;
-
-    if (name is Map) {
-      if (name['language'] is List && (name['language'] as List).isNotEmpty) {
-        return name['language'][0]['value']?.toString() ?? "Sin nombre";
-      }
-      if (name['language'] is Map) {
-        return name['language']['value']?.toString() ?? "Sin nombre";
-      }
-    }
-
-    return name.toString();
-  }
-
-  // ═══════════════════════════════════════════════════════════
-  // CONSTRUIR URL DE IMAGEN
-  // ═══════════════════════════════════════════════════════════
-  String _buildImageUrl(int productId, String imageId) {
-    if (imageId.isEmpty) return "";
-
-    final digits = imageId.split('');
-    final path = digits.join('/');
-    return "$baseUrl/img/p/$path/$imageId-home_default.jpg";
-  }
-
-  // ═══════════════════════════════════════════════════════════
-  // FILTRAR PRODUCTOS Y CATEGORÍAS
-  // ═══════════════════════════════════════════════════════════
-  void _filterAll(String query) async {
     setState(() {
       _searchText = query;
       _visibleProductCount = 5;
     });
 
-    if (!_hasLoadedData && query.length >= 2) {
-      await _loadDataIfNeeded();
-    }
-
-    if (query.length < 2) {
+    final trimmed = query.trim();
+    if (trimmed.length < 2) {
       setState(() {
         _filteredProducts = [];
         _filteredCategories = [];
+        _isLoading = false;
       });
       return;
     }
 
-    final queryLower = query.toLowerCase().trim();
-
-    // Filtrar categorías
+    // Filtrar categorías al instante
+    final queryLower = trimmed.toLowerCase();
     final filteredCats = _allCategories.where((c) {
-      final name = (c["name"] ?? "").toString().toLowerCase();
-      return name.contains(queryLower);
-    }).toList();
-
-    // Filtrar productos
-    final filteredProds = _allProducts.where((p) {
-      final name = (p["name"] ?? "").toString().toLowerCase();
+      final name = (c['name'] ?? '').toString().toLowerCase();
       return name.contains(queryLower);
     }).toList();
 
     setState(() {
       _filteredCategories = filteredCats;
-      _filteredProducts = filteredProds;
+      _isLoading = true;
+    });
+
+    final currentRequestId = ++_searchRequestId;
+    _debounce = Timer(const Duration(milliseconds: 350), () async {
+      await _loadCategories();
+      if (!mounted || currentRequestId != _searchRequestId) return;
+
+      final updatedCats = _allCategories.where((c) {
+        final name = (c['name'] ?? '').toString().toLowerCase();
+        return name.contains(queryLower);
+      }).toList();
+
+      try {
+        final products = await ApiConfig.searchProducts(
+          query: trimmed,
+          offset: 0,
+          limit: 30,
+        );
+        if (!mounted || currentRequestId != _searchRequestId) return;
+
+        setState(() {
+          _filteredCategories = updatedCats;
+          _filteredProducts = products;
+          _isLoading = false;
+        });
+      } catch (e) {
+        debugPrint('❌ Error buscando productos: $e');
+        if (!mounted || currentRequestId != _searchRequestId) return;
+        setState(() {
+          _filteredCategories = updatedCats;
+          _filteredProducts = [];
+          _isLoading = false;
+        });
+      }
     });
   }
 

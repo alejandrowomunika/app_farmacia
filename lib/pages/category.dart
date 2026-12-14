@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:cached_network_image/cached_network_image.dart';
 
+import '../config/api_config.dart';
 import '../widgets/header.dart';
 import '../widgets/footer.dart';
 import '../theme/app_theme.dart';
@@ -58,9 +59,8 @@ class _CategoryPageState extends State<CategoryPage> {
   final FocusNode _searchFocusNode = FocusNode();
   final ScrollController _subcategoryScrollController = ScrollController();
 
-  final String _apiKey = 'CGVBYEAKW3KG46ZY4JQWT8Q8433F6YBS';
-  final String _baseUrl = 'https://www.farmaciaguerrerozieza.com/api';
-  final int _maxProducts = 700;
+  String get _apiKey => ApiConfig.apiKey;
+  String get _baseUrl => ApiConfig.apiBaseUrl;
 
   int selectedIndex = 1;
 
@@ -314,46 +314,171 @@ class _CategoryPageState extends State<CategoryPage> {
       allIds.addAll(subIds);
       allIds = allIds.toSet().toList();
 
-      final filter = '[${allIds.join('|')}]';
+      // Paso 1: Obtener los IDs de productos asociados a estas categorías
+      // (incluye productos que pertenecen a varias categorías, no solo id_category_default)
+      final Map<String, Set<String>> productCategories = {};
+      final Set<String> associatedProductIds = {};
 
-      final url =
-          '$_baseUrl/products?ws_key=$_apiKey&output_format=JSON&display=[id,name,price,id_category_default,id_default_image]&filter[id_category_default]=$filter&filter[active]=1';
+      const int catChunkSize = 40;
+      for (int i = 0; i < allIds.length; i += catChunkSize) {
+        final catChunk = allIds.sublist(
+          i,
+          min(i + catChunkSize, allIds.length),
+        );
+        final catFilter = '[${catChunk.join('|')}]';
+        final catUrl =
+            '$_baseUrl/categories?ws_key=$_apiKey&output_format=JSON&display=full&filter[id]=$catFilter';
 
-      final resp = await http.get(Uri.parse(url));
-      if (!mounted) return;
-      if (resp.statusCode != 200) throw Exception('Error al cargar productos');
-
-      final data = json.decode(resp.body);
-      final List<dynamic>? items = data['products'];
-
-      if (items == null) throw Exception('Sin productos');
-
-      String buildPrestashopImageUrl(String imgId) {
-        if (imgId.isEmpty) return '';
-        final digits = imgId.split('');
-        final path = digits.join('/');
-        return 'https://www.farmaciaguerrerozieza.com/img/p/$path/$imgId-home_default.jpg';
+        try {
+          final catResp = await http
+              .get(Uri.parse(catUrl))
+              .timeout(ApiConfig.defaultTimeout);
+          if (!mounted) return;
+          if (catResp.statusCode == 200) {
+            final catDecoded = json.decode(catResp.body);
+            final cats = ApiConfig.extractPrestashopList(
+              catDecoded,
+              'categories',
+              'category',
+            );
+            for (final c in cats) {
+              if (c is! Map<String, dynamic>) continue;
+              final cid = c['id']?.toString() ?? '';
+              final assoc = c['associations'];
+              if (assoc is Map && assoc['products'] is List) {
+                for (final prodRef in assoc['products']) {
+                  final pid = prodRef is Map
+                      ? prodRef['id']?.toString()
+                      : prodRef?.toString();
+                  if (pid != null && pid.isNotEmpty) {
+                    associatedProductIds.add(pid);
+                    productCategories.putIfAbsent(pid, () => <String>{}).add(
+                      cid,
+                    );
+                  }
+                }
+              }
+            }
+          }
+        } catch (e) {
+          debugPrint('Aviso leyendo asociaciones de categoría: $e');
+        }
       }
 
-      final List<Map<String, dynamic>> products = items.map((it) {
-        return {
-          'id': it['id']?.toString() ?? '',
-          'name': it['name']?.toString() ?? 'Producto',
-          'price': it['price']?.toString() ?? '',
-          'image': buildPrestashopImageUrl(
-            it['id_default_image']?.toString() ?? '',
-          ),
-          'categoryId': it['id_category_default']?.toString() ?? '',
-        };
-      }).toList();
+      final List<Map<String, dynamic>> products = [];
+      final Set<String> seenProductIds = {};
 
-      final limited = products.length > _maxProducts
-          ? products.sublist(0, _maxProducts)
-          : products;
+      void addRawProducts(List<dynamic> items) {
+        for (final it in items) {
+          if (it is! Map<String, dynamic>) continue;
+          final pid = it['id']?.toString() ?? '';
+          if (pid.isEmpty || !seenProductIds.add(pid)) continue;
+
+          final defaultCatId = it['id_category_default']?.toString() ?? '';
+          final catSet = <String>{
+            if (defaultCatId.isNotEmpty) defaultCatId,
+            ...?productCategories[pid],
+          };
+
+          final priceExcl = ApiConfig.parseDouble(it['price']);
+          final priceIncl = ApiConfig.calculatePriceWithTax(
+            priceExcl,
+            it['id_tax_rules_group'],
+          );
+
+          products.add({
+            'id': pid,
+            'name': ApiConfig.extractName(it['name'], fallback: 'Producto'),
+            'price': priceIncl.toStringAsFixed(2),
+            'priceExcl': priceExcl,
+            'priceWithTax': priceIncl,
+            'image': ApiConfig.buildProductImageUrl(it['id_default_image']),
+            'categoryId': defaultCatId,
+            'categoryIds': catSet.toList(),
+          });
+        }
+      }
+
+      if (associatedProductIds.isNotEmpty) {
+        // Paso 2A: Cargar TODOS los productos asociados en lotes seguros de 100 IDs
+        final idList = associatedProductIds.toList();
+        const int prodChunkSize = 100;
+        const int maxConcurrency = 4;
+
+        for (int i = 0; i < idList.length; i += prodChunkSize * maxConcurrency) {
+          final batchTasks = <Future<List<dynamic>>>[];
+          for (int j = 0; j < maxConcurrency; j++) {
+            final start = i + j * prodChunkSize;
+            if (start >= idList.length) break;
+            final chunk = idList.sublist(
+              start,
+              min(start + prodChunkSize, idList.length),
+            );
+            final idFilter = '[${chunk.join('|')}]';
+            final url =
+                '$_baseUrl/products?ws_key=$_apiKey&output_format=JSON'
+                '&display=[id,name,price,id_category_default,id_default_image,id_tax_rules_group]'
+                '&filter[id]=$idFilter&filter[active]=1';
+
+            batchTasks.add(() async {
+              final resp = await http
+                  .get(Uri.parse(url))
+                  .timeout(ApiConfig.defaultTimeout);
+              if (resp.statusCode != 200) return <dynamic>[];
+              final data = json.decode(resp.body);
+              return ApiConfig.extractPrestashopList(
+                data,
+                'products',
+                'product',
+              );
+            }());
+          }
+
+          final batchResults = await Future.wait(batchTasks);
+          if (!mounted) return;
+          for (final items in batchResults) {
+            addRawProducts(items);
+          }
+        }
+      } else {
+        // Paso 2B (fallback): Paginación completa por id_category_default sin tope
+        final filter = '[${allIds.join('|')}]';
+        const int pageSize = 250;
+        int offset = 0;
+
+        while (true) {
+          final url =
+              '$_baseUrl/products?ws_key=$_apiKey&output_format=JSON'
+              '&display=[id,name,price,id_category_default,id_default_image,id_tax_rules_group]'
+              '&filter[id_category_default]=$filter&filter[active]=1'
+              '&limit=$offset,$pageSize';
+
+          final resp = await http
+              .get(Uri.parse(url))
+              .timeout(ApiConfig.defaultTimeout);
+          if (!mounted) return;
+          if (resp.statusCode != 200) {
+            if (offset == 0) throw Exception('Error al cargar productos');
+            break;
+          }
+
+          final data = json.decode(resp.body);
+          final items = ApiConfig.extractPrestashopList(
+            data,
+            'products',
+            'product',
+          );
+          if (items.isEmpty) break;
+
+          addRawProducts(items);
+          if (items.length < pageSize) break;
+          offset += pageSize;
+        }
+      }
 
       if (!mounted) return;
       setState(() {
-        _products = limited;
+        _products = products;
         _loading = false;
       });
 
@@ -373,28 +498,26 @@ class _CategoryPageState extends State<CategoryPage> {
 
     if (_selectedSubcategoryId != null) {
       final allowedCategories =
-          _subcategoryDescendants[_selectedSubcategoryId] ??
-          [_selectedSubcategoryId!];
+          (_subcategoryDescendants[_selectedSubcategoryId] ??
+                  [_selectedSubcategoryId!])
+              .toSet();
       result = result.where((p) {
+        final catIds = (p['categoryIds'] as List?)?.cast<String>() ?? const [];
+        if (catIds.any(allowedCategories.contains)) return true;
         final productCategoryId = p['categoryId']?.toString() ?? '';
         return allowedCategories.contains(productCategoryId);
       }).toList();
     }
 
     if (_searchText.isNotEmpty) {
+      final queryLower = _searchText.toLowerCase();
       result = result.where((p) {
-        return p['name'].toString().toLowerCase().contains(
-          _searchText.toLowerCase(),
-        );
+        return p['name'].toString().toLowerCase().contains(queryLower);
       }).toList();
     }
 
-    final limited = result.length > _maxProducts
-        ? result.sublist(0, _maxProducts)
-        : result;
-
     setState(() {
-      _filteredProducts = limited;
+      _filteredProducts = result;
       _visibleCount = min(16, _filteredProducts.length);
     });
   }
@@ -1777,8 +1900,7 @@ class _ProductCardState extends State<_ProductCard> {
 
   @override
   Widget build(BuildContext context) {
-    double priceValue = double.tryParse(widget.price) ?? 0;
-    double priceWithTax = priceValue * 1.21;
+    final double priceWithTax = double.tryParse(widget.price) ?? 0;
 
     return GestureDetector(
       onTapDown: (_) => setState(() => _isPressed = true),
@@ -1867,7 +1989,7 @@ class _ProductCardState extends State<_ProductCard> {
                           ),
                         ),
                       ),
-                      if (priceValue > 0)
+                      if (priceWithTax > 0)
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [

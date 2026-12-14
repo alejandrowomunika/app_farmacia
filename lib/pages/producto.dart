@@ -1,9 +1,9 @@
 import 'dart:convert';
 import 'dart:math';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
+import '../config/api_config.dart';
 import '../widgets/header.dart';
 import '../widgets/footer.dart';
 import '../data/cart.dart';
@@ -39,8 +39,8 @@ class _ProductPageState extends State<ProductPage> {
   List<Map<String, dynamic>> relatedProducts = [];
   bool _loadingRelated = true;
 
-  final String baseUrl = "https://www.farmaciaguerrerozieza.com";
-  final String apiKey = "CGVBYEAKW3KG46ZY4JQWT8Q8433F6YBS";
+  String get baseUrl => ApiConfig.baseUrl;
+  String get apiKey => ApiConfig.apiKey;
 
   @override
   void initState() {
@@ -123,27 +123,17 @@ class _ProductPageState extends State<ProductPage> {
   }
 
   Future<void> _getStock() async {
-    final url = Uri.parse(
-      "$baseUrl/api/stock_availables?ws_key=$apiKey&output_format=JSON&display=full&filter[id_product]=${widget.id}",
-    );
-
     try {
-      final res = await http.get(url);
+      final qty = await ApiConfig.getAvailableStock(widget.id);
       if (!mounted) return;
-
-      if (res.statusCode == 200) {
-        final data = jsonDecode(res.body);
-
-        if (data["stock_availables"] != null &&
-            data["stock_availables"].isNotEmpty) {
-          stockData = data["stock_availables"][0];
-        }
-      }
+      stockData = {'quantity': qty.toString()};
     } catch (e) {
       debugPrint("Error stock: $e");
     }
 
-    setState(() => _loading = false);
+    if (mounted) {
+      setState(() => _loading = false);
+    }
   }
 
   void _openImageFullScreen(int initialIndex) {
@@ -311,90 +301,12 @@ class _ProductPageState extends State<ProductPage> {
   }
 
   bool _isProductAvailable() {
-    if (stockData == null) return false;
-    final quantity =
-        int.tryParse(stockData!["quantity"]?.toString() ?? "0") ?? 0;
-    return quantity > 0;
+    return _getStockQuantity() > 0;
   }
 
   int _getStockQuantity() {
     if (stockData == null) return 0;
     return int.tryParse(stockData!["quantity"]?.toString() ?? "0") ?? 0;
-  }
-
-  Future<void> _restarStock() async {
-    if (stockData == null || product == null) return;
-
-    final stockId = stockData!["id"]?.toString();
-    if (stockId == null) return;
-
-    final idProduct =
-        stockData!["id_product"]?.toString() ?? product!["id"].toString();
-    final idProductAttribute =
-        stockData!["id_product_attribute"]?.toString() ?? "0";
-    final idShop = stockData!["id_shop"]?.toString() ?? "1";
-    final idShopGroup = stockData!["id_shop_group"]?.toString() ?? "0";
-    final dependsOnStock = stockData!["depends_on_stock"]?.toString() ?? "0";
-    final outOfStock = stockData!["out_of_stock"]?.toString() ?? "2";
-    final location = stockData!["location"]?.toString() ?? "";
-
-    int quantity = _getStockQuantity();
-
-    if (quantity <= 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: AutoText(
-            "No queda stock.",
-            style: AppText.body.copyWith(color: AppColors.white),
-          ),
-          backgroundColor: Colors.red.shade600,
-        ),
-      );
-      return;
-    }
-
-    final newQuantity = quantity - 1;
-
-    final xmlBody =
-        '''
-<?xml version="1.0" encoding="UTF-8"?>
-<prestashop xmlns:xlink="http://www.w3.org/1999/xlink">
-  <stock_available>
-    <id><![CDATA[$stockId]]></id>
-    <id_product><![CDATA[$idProduct]]></id_product>
-    <id_product_attribute><![CDATA[$idProductAttribute]]></id_product_attribute>
-    <id_shop><![CDATA[$idShop]]></id_shop>
-    <id_shop_group><![CDATA[$idShopGroup]]></id_shop_group>
-    <quantity><![CDATA[$newQuantity]]></quantity>
-    <depends_on_stock><![CDATA[$dependsOnStock]]></depends_on_stock>
-    <out_of_stock><![CDATA[$outOfStock]]></out_of_stock>
-    <location><![CDATA[$location]]></location>
-  </stock_available>
-</prestashop>
-''';
-
-    final url = Uri.parse(
-      "$baseUrl/api/stock_availables/$stockId?ws_key=$apiKey",
-    );
-
-    try {
-      final res = await http.put(
-        url,
-        headers: {
-          "Content-Type": "application/xml",
-          "Accept": "application/xml",
-        },
-        body: xmlBody,
-      );
-
-      if (res.statusCode == 200 || res.statusCode == 201) {
-        setState(() {
-          stockData!["quantity"] = newQuantity.toString();
-        });
-      }
-    } catch (e) {
-      debugPrint("PUT stock error: $e");
-    }
   }
 
   Future<void> _addToCart({
@@ -410,11 +322,41 @@ class _ProductPageState extends State<ProductPage> {
     setState(() => _isAddingToCart = true);
 
     try {
-      await _restarStock();
+      final int productId = ApiConfig.parseInt(id);
+      await Cart.loadCart();
 
-      Cart.addItem(
+      // Validación de stock en modo solo lectura (sin modificar PrestaShop)
+      final int availableStock = await ApiConfig.getAvailableStock(productId);
+      if (!mounted) return;
+
+      setState(() {
+        stockData = {'quantity': availableStock.toString()};
+      });
+
+      final int inCart = Cart.quantityOf(productId);
+      if (availableStock <= 0 || inCart >= availableStock) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: AutoText(
+              availableStock <= 0
+                  ? "No queda stock disponible."
+                  : "Ya tienes el máximo disponible ($availableStock ud.) en tu carrito.",
+              style: AppText.body.copyWith(color: AppColors.white),
+            ),
+            backgroundColor: Colors.orange.shade700,
+            behavior: SnackBarBehavior.floating,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+            margin: const EdgeInsets.fromLTRB(16, 16, 16, 100),
+          ),
+        );
+        return;
+      }
+
+      await Cart.addItem(
         CartItem(
-          id: id,
+          id: productId,
           name: name,
           priceTaxExcl: priceTaxExcl,
           priceTaxIncl: priceTaxIncl,
@@ -546,14 +488,12 @@ class _ProductPageState extends State<ProductPage> {
               borderRadius: BorderRadius.circular(16),
             ),
             padding: const EdgeInsets.all(16),
-            margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+            margin: const EdgeInsets.fromLTRB(16, 16, 16, 100),
             elevation: 10,
-            duration: const Duration(seconds: 5),
+            duration: const Duration(seconds: 4),
           ),
         );
       }
-
-      await Future.delayed(const Duration(seconds: 2));
     } catch (e) {
       debugPrint("Error añadiendo al carrito: $e");
 
@@ -575,7 +515,7 @@ class _ProductPageState extends State<ProductPage> {
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(10),
             ),
-            margin: const EdgeInsets.all(16),
+            margin: const EdgeInsets.fromLTRB(16, 16, 16, 100),
             duration: const Duration(seconds: 2),
           ),
         );
@@ -588,18 +528,7 @@ class _ProductPageState extends State<ProductPage> {
   }
 
   double _getTaxRateFromGroup() {
-    final taxGroupId = product?["id_tax_rules_group"]?.toString() ?? "0";
-
-    switch (taxGroupId) {
-      case "1":
-        return 4;
-      case "2":
-        return 10;
-      case "3":
-        return 21;
-      default:
-        return 0;
-    }
+    return ApiConfig.taxRateForGroup(product?["id_tax_rules_group"]);
   }
 
   @override
@@ -923,11 +852,11 @@ class _ProductPageState extends State<ProductPage> {
   // ═══════════════════════════════════════════════════════════
   Widget _buildProductInfo() {
     // ... Tus variables actuales ...
-    final id = product!["id"];
-    final name = product!["name"] ?? "Sin nombre";
+    final id = ApiConfig.parseInt(product!["id"]);
+    final name = ApiConfig.extractName(product!["name"]);
     final description = _getDescription();
     final fullDescription = _getFullDescription();
-    final priceTaxExcl = double.tryParse(product?["price"] ?? "0") ?? 0;
+    final priceTaxExcl = ApiConfig.parseDouble(product?["price"]);
     final taxRate = _getTaxRateFromGroup();
     final priceTaxIncl = priceTaxExcl * (1 + taxRate / 100);
     final imageUrl = _productImages.isNotEmpty ? _productImages[0] : "";
@@ -977,7 +906,6 @@ class _ProductPageState extends State<ProductPage> {
                 style: TextStyle(
                   fontSize: 22,
                   fontWeight: FontWeight.bold,
-                  fontFamily: 'Mulish',
                   color: isAvailable
                       ? AppColors.green600
                       : Colors.grey.shade500,

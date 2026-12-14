@@ -1,9 +1,6 @@
-import 'dart:convert';
-
-import 'package:app_farmacia/widgets/auto_text.dart';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'package:cached_network_image/cached_network_image.dart';
+import '../config/api_config.dart';
 import '../widgets/auto_text.dart';
 import '../pages/scanner_page.dart';
 import '../widgets/header.dart';
@@ -24,9 +21,6 @@ class _TiendaPageState extends State<TiendaPage> {
   bool _loading = true;
   String _error = '';
   List<Map<String, dynamic>> _categories = [];
-
-  final String _url =
-      'https://www.farmaciaguerrerozieza.com/api/categories?ws_key=CGVBYEAKW3KG46ZY4JQWT8Q8433F6YBS&output_format=JSON&display=[id,name,id_parent]&filter[id_parent]=2&filter[active]=1';
 
   @override
   void initState() {
@@ -67,75 +61,24 @@ class _TiendaPageState extends State<TiendaPage> {
   // ─────────────────────────────────────────────────────────
   // FETCH CATEGORÍAS
   // ─────────────────────────────────────────────────────────
-  Future<void> _fetchCategories() async {
+  Future<void> _fetchCategories({bool forceRefresh = false}) async {
     setState(() {
       _loading = true;
       _error = '';
     });
 
     try {
-      final resp = await http
-          .get(Uri.parse(_url))
-          .timeout(const Duration(seconds: 12));
+      final parsed = await ApiConfig.fetchRootCategories(
+        forceRefresh: forceRefresh,
+      );
 
-      if (resp.statusCode != 200) {
-        throw Exception('Error HTTP ${resp.statusCode}');
-      }
-
-      final body = resp.body;
-      final jsonData = json.decode(body);
-
-      List<dynamic>? items;
-
-      if (jsonData is Map<String, dynamic>) {
-        if (jsonData.containsKey('categories')) {
-          final c = jsonData['categories'];
-          if (c is Map && c.containsKey('category')) {
-            items = c['category'] as List<dynamic>?;
-          } else if (c is List) {
-            items = c;
-          }
-        } else if (jsonData.containsKey('category')) {
-          items = jsonData['category'] as List<dynamic>?;
-        } else {
-          jsonData.forEach((k, v) {
-            if (items == null && v is List) items = v;
-          });
-        }
-      }
-
-      items ??= [];
-
-      final List<Map<String, dynamic>> parsed = [];
-
-      for (final it in items ?? []) {
-        if (it is Map<String, dynamic>) {
-          final id = (it['id'] ?? it['id_category'] ?? it['category_id'])
-              ?.toString();
-          final name =
-              (it['name'] ?? it['category_name']) ??
-              ((it['name'] is Map && it['name']['language'] is List)
-                  ? (it['name']['language'][0]['value'] ?? '')
-                  : '');
-          if (id != null) {
-            final jpg = 'https://www.farmaciaguerrerozieza.com/img/c/$id.jpg';
-            final png = 'https://www.farmaciaguerrerozieza.com/img/c/$id.png';
-
-            parsed.add({
-              'id': id,
-              'name': name is String ? name : name.toString(),
-              'imageJpg': jpg,
-              'imagePng': png,
-            });
-          }
-        }
-      }
-
+      if (!mounted) return;
       setState(() {
         _categories = parsed;
         _loading = false;
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _error = 'Error cargando categorías: ${e.toString()}';
         _loading = false;
@@ -261,7 +204,7 @@ class _TiendaPageState extends State<TiendaPage> {
   // ═══════════════════════════════════════════════════════════
   Widget _buildContent() {
     return RefreshIndicator(
-      onRefresh: _fetchCategories,
+      onRefresh: () => _fetchCategories(forceRefresh: true),
       color: AppColors.green500,
       child: SingleChildScrollView(
         physics: const BouncingScrollPhysics(

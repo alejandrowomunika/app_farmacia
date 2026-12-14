@@ -5,6 +5,10 @@ import 'package:http/http.dart' as http;
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:provider/provider.dart';
 
+// Config & Data
+import 'config/api_config.dart';
+import 'data/cart.dart';
+
 // Providers
 import 'providers/language_provider.dart';
 
@@ -14,26 +18,19 @@ import 'widgets/footer.dart';
 import 'widgets/auto_text.dart';
 
 // Pages
-import 'pages/SplashAnimated.dart';
 import 'pages/carrito.dart';
+import 'pages/category.dart';
 import 'pages/producto.dart';
 import 'pages/tienda.dart';
-import 'pages/user.dart';
 import 'pages/chat.dart';
 import 'pages/aviso_legal.dart';
 import 'pages/politica_privacidad.dart';
 import 'pages/politica_cookies.dart';
 import 'pages/politica_envios.dart';
 import 'pages/contacto.dart';
-import 'pages/scanner_page.dart'; // ← AÑADE ESTA LÍNEA
+import 'pages/scanner_page.dart';
 // Theme
 import 'theme/app_theme.dart';
-
-// ═══════════════════════════════════════════════════════════
-// CONFIGURACIÓN API
-// ═══════════════════════════════════════════════════════════
-const String baseUrl = 'https://www.farmaciaguerrerozieza.com';
-const String apiKey = 'CGVBYEAKW3KG46ZY4JQWT8Q8433F6YBS';
 
 // ═══════════════════════════════════════════════════════════
 // MAIN - PUNTO DE ENTRADA
@@ -41,9 +38,9 @@ const String apiKey = 'CGVBYEAKW3KG46ZY4JQWT8Q8433F6YBS';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Inicializar el provider de idioma
+  // Inicializar el provider de idioma y cargar carrito guardado
   final languageProvider = LanguageProvider();
-  await languageProvider.init();
+  await Future.wait([languageProvider.init(), Cart.loadCart()]);
 
   runApp(
     MultiProvider(
@@ -67,10 +64,9 @@ class MainApp extends StatelessWidget {
         return MaterialApp(
           // Key única basada en idioma para forzar reconstrucción completa
           key: ValueKey('app_${languageProvider.currentLanguage}'),
-          title: 'Farmacia App',
+          title: 'Farmacia Guerrero Zieza',
           debugShowCheckedModeBanner: false,
           theme: ThemeData(
-            fontFamily: 'Mulish',
             scaffoldBackgroundColor: AppColors.background,
             colorScheme: ColorScheme.fromSeed(
               seedColor: AppColors.green500,
@@ -83,8 +79,6 @@ class MainApp extends StatelessWidget {
             '/': (context) => const ProductsScreen(),
             '/tienda': (context) => const TiendaPage(),
             '/chat': (context) => const Chat(),
-            '/user': (context) => const UserPage(),
-            '/splash': (context) => SplashAnimated(),
             '/producto': (context) {
               final args =
                   ModalRoute.of(context)!.settings.arguments
@@ -123,6 +117,9 @@ class _ProductsScreenState extends State<ProductsScreen> {
   List<String> slider2Images = [];
   bool loadingSlider = true;
 
+  List<Map<String, dynamic>> homeCategories = [];
+  bool loadingCategories = true;
+
   List<Map<String, dynamic>> products = [];
   List<Map<String, dynamic>> products2 = [];
   bool isLoading = true;
@@ -137,7 +134,27 @@ class _ProductsScreenState extends State<ProductsScreen> {
   }
 
   Future<void> _initializeData() async {
-    await Future.wait([_loadSliderImages(), fetchProducts(), fetchProducts2()]);
+    await Future.wait([
+      _loadCategories(),
+      _loadSliderImages(),
+      fetchProducts(),
+      fetchProducts2(),
+    ]);
+  }
+
+  Future<void> _loadCategories() async {
+    try {
+      final cats = await ApiConfig.fetchRootCategories();
+      if (!mounted) return;
+      setState(() {
+        homeCategories = cats;
+        loadingCategories = false;
+      });
+    } catch (e) {
+      debugPrint("Error cargando categorías en inicio: $e");
+      if (!mounted) return;
+      setState(() => loadingCategories = false);
+    }
   }
 
   // ─────────────────────────────────────────────────────────
@@ -165,19 +182,28 @@ class _ProductsScreenState extends State<ProductsScreen> {
   }
 
   Future<List<String>> loadSliderImages() async {
-    const String url =
-        'https://www.farmaciaguerrerozieza.com/api/content_management_system'
-        '?ws_key=CGVBYEAKW3KG46ZY4JQWT8Q8433F6YBS'
+    final String url =
+        '${ApiConfig.apiBaseUrl}/content_management_system'
+        '?ws_key=${ApiConfig.apiKey}'
         '&output_format=JSON'
         '&display=[id,content]'
         '&filter[id]=15';
 
     try {
-      final response = await http.get(Uri.parse(url));
+      final response = await http
+          .get(Uri.parse(url))
+          .timeout(ApiConfig.defaultTimeout);
       if (response.statusCode != 200) return [];
 
       final decoded = json.decode(response.body);
-      final html = decoded["content_management_system"][0]["content"];
+      final cmsList = ApiConfig.extractPrestashopList(
+        decoded,
+        'content_management_system',
+        'content_management_system',
+      );
+      if (cmsList.isEmpty) return [];
+
+      final html = cmsList[0]['content']?.toString() ?? '';
       final imgs = extractImageUrls(html);
 
       for (final imgUrl in imgs) {
@@ -199,7 +225,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
     return matches.map((m) {
       String url = m.group(1)!;
       if (url.startsWith('/')) {
-        url = 'https://www.farmaciaguerrerozieza.com$url';
+        url = '${ApiConfig.baseUrl}$url';
       }
       return url;
     }).toList();
@@ -242,87 +268,70 @@ class _ProductsScreenState extends State<ProductsScreen> {
   }
 
   // ─────────────────────────────────────────────────────────
-  // UTILIDADES
+  // FETCH PRODUCTOS POR CATEGORÍA (DESTACADOS / RECOMENDADOS)
   // ─────────────────────────────────────────────────────────
-  String buildPrestashopImageUrl(int imgId) {
-    final digits = imgId.toString().split('');
-    final path = digits.join('/');
-    return "$baseUrl/img/p/$path/$imgId-home_default.jpg";
+  Future<List<Map<String, dynamic>>> _fetchProductsForCategory(
+    int categoryId,
+  ) async {
+    final url =
+        '${ApiConfig.apiBaseUrl}/products?ws_key=${ApiConfig.apiKey}'
+        '&display=[id,name,price,id_default_image,id_tax_rules_group]'
+        '&output_format=JSON&filter[id_category_default]=$categoryId'
+        '&filter[active]=1&limit=5';
+
+    final response = await http
+        .get(Uri.parse(url))
+        .timeout(ApiConfig.defaultTimeout);
+    if (response.statusCode != 200) {
+      throw Exception('Error al cargar productos: ${response.statusCode}');
+    }
+
+    final decoded = json.decode(response.body);
+    final rawProducts = ApiConfig.extractPrestashopList(
+      decoded,
+      'products',
+      'product',
+    );
+    final limitedProducts = rawProducts.take(5).toList();
+
+    final ids = limitedProducts
+        .whereType<Map<String, dynamic>>()
+        .map((p) => ApiConfig.parseInt(p['id']))
+        .where((id) => id > 0)
+        .toList();
+    final stockMap = await ApiConfig.getStocksForProducts(ids);
+
+    final List<Map<String, dynamic>> finalList = [];
+    for (final p in limitedProducts) {
+      if (p is! Map<String, dynamic>) continue;
+      final int productId = ApiConfig.parseInt(p['id']);
+      final String name = ApiConfig.extractName(p['name']);
+      final double priceExcl = ApiConfig.parseDouble(p['price']);
+      final double priceIncl = ApiConfig.calculatePriceWithTax(
+        priceExcl,
+        p['id_tax_rules_group'],
+      );
+      final String imageUrl = ApiConfig.buildProductImageUrl(
+        p['id_default_image'],
+      );
+
+      finalList.add({
+        'name': name,
+        'price': priceIncl,
+        'stock': stockMap[productId] ?? 0,
+        'id': productId,
+        'image': imageUrl,
+      });
+    }
+
+    return finalList;
   }
 
-  // ─────────────────────────────────────────────────────────
   // FETCH PRODUCTOS (Categoría 5 - Destacados)
-  // ─────────────────────────────────────────────────────────
   Future<void> fetchProducts() async {
     try {
-      final url =
-          '$baseUrl/api/products?ws_key=$apiKey&display=full&output_format=JSON&filter[id_category_default]=5';
-
-      final response = await http.get(Uri.parse(url));
-
+      final finalList = await _fetchProductsForCategory(5);
       if (!mounted) return;
-
-      if (response.statusCode != 200) {
-        setState(() {
-          error = "Error al cargar productos: ${response.statusCode}";
-          isLoading = false;
-        });
-        return;
-      }
-
-      final decoded = json.decode(response.body);
-      final List rawProducts = decoded["products"];
-      final limitedProducts = rawProducts.take(5).toList();
-
-      List<Map<String, dynamic>> finalList = [];
-
-      for (var p in limitedProducts) {
-        final int productId = int.tryParse(p["id"].toString()) ?? 0;
-        String name = p["name"] ?? "Sin nombre";
-
-        double price = 0.0;
-        if (p["price"] is String) {
-          price = double.tryParse(p["price"]) ?? 0.0;
-        }
-
-        // Stock
-        int stock = 0;
-        final stockUrl =
-            "$baseUrl/api/stock_availables?ws_key=$apiKey&output_format=JSON&display=full&filter[id_product]=$productId";
-        final stockResp = await http.get(Uri.parse(stockUrl));
-
-        if (stockResp.statusCode == 200) {
-          final stockDecoded = json.decode(stockResp.body);
-          if (stockDecoded["stock_availables"] is List &&
-              stockDecoded["stock_availables"].isNotEmpty) {
-            stock =
-                int.tryParse(
-                  stockDecoded["stock_availables"][0]["quantity"].toString(),
-                ) ??
-                0;
-          }
-        }
-
-        // Imagen
-        int imgId = 0;
-        if (p["associations"]?["images"] is List &&
-            p["associations"]["images"].isNotEmpty) {
-          imgId =
-              int.tryParse(p["associations"]["images"][0]["id"].toString()) ??
-              0;
-        }
-
-        String imageUrl = imgId > 0 ? buildPrestashopImageUrl(imgId) : "";
-
-        finalList.add({
-          "name": name,
-          "price": price,
-          "stock": stock,
-          "id": productId,
-          "image": imageUrl,
-        });
-      }
-
       setState(() {
         products = finalList;
         isLoading = false;
@@ -336,71 +345,11 @@ class _ProductsScreenState extends State<ProductsScreen> {
     }
   }
 
-  // ─────────────────────────────────────────────────────────
   // FETCH PRODUCTOS 2 (Categoría 28 - Recomendados)
-  // ─────────────────────────────────────────────────────────
   Future<void> fetchProducts2() async {
     try {
-      final url =
-          '$baseUrl/api/products?ws_key=$apiKey&display=full&output_format=JSON&filter[id_category_default]=28';
-
-      final response = await http.get(Uri.parse(url));
-
+      final finalList = await _fetchProductsForCategory(28);
       if (!mounted) return;
-
-      if (response.statusCode != 200) return;
-
-      final decoded = json.decode(response.body);
-      final List rawProducts = decoded["products"];
-      final limitedProducts = rawProducts.take(5).toList();
-
-      List<Map<String, dynamic>> finalList = [];
-
-      for (var p in limitedProducts) {
-        final int productId = int.tryParse(p["id"].toString()) ?? 0;
-        String name = p["name"] ?? "Sin nombre";
-
-        double price = 0.0;
-        if (p["price"] is String) {
-          price = double.tryParse(p["price"]) ?? 0.0;
-        }
-
-        int stock = 0;
-        final stockUrl =
-            "$baseUrl/api/stock_availables?ws_key=$apiKey&output_format=JSON&display=full&filter[id_product]=$productId";
-        final stockResp = await http.get(Uri.parse(stockUrl));
-
-        if (stockResp.statusCode == 200) {
-          final stockDecoded = json.decode(stockResp.body);
-          if (stockDecoded["stock_availables"] is List &&
-              stockDecoded["stock_availables"].isNotEmpty) {
-            stock =
-                int.tryParse(
-                  stockDecoded["stock_availables"][0]["quantity"].toString(),
-                ) ??
-                0;
-          }
-        }
-
-        int imgId = 0;
-        if (p["associations"]?["images"] is List &&
-            p["associations"]["images"].isNotEmpty) {
-          imgId =
-              int.tryParse(p["associations"]["images"][0]["id"].toString()) ??
-              0;
-        }
-
-        String imageUrl = imgId > 0 ? buildPrestashopImageUrl(imgId) : "";
-
-        finalList.add({
-          "name": name,
-          "price": price,
-          "stock": stock,
-          "id": productId,
-          "image": imageUrl,
-        });
-      }
-
       setState(() {
         products2 = finalList;
       });
@@ -500,25 +449,68 @@ class _ProductsScreenState extends State<ProductsScreen> {
   }
 
   // ═══════════════════════════════════════════════════════════
-  // WIDGET: CARRUSEL DE CATEGORÍAS (CON TRADUCCIÓN)
+  // WIDGET: CARRUSEL DE CATEGORÍAS REALES DE PRESTASHOP
   // ═══════════════════════════════════════════════════════════
   Widget _buildCategoryCarousel() {
-    return SizedBox(
-      height: 95,
-      child: InfiniteCarousel(
-        items: CardInfo.values.map((info) => _buildCategoryCard(info)).toList(),
-      ),
-    );
+    if (loadingCategories) {
+      return const SizedBox(
+        height: 95,
+        child: Center(
+          child: SizedBox(
+            width: 24,
+            height: 24,
+            child: CircularProgressIndicator(
+              color: AppColors.green500,
+              strokeWidth: 2.5,
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (homeCategories.isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    final cards = <Widget>[];
+    for (int i = 0; i < homeCategories.length; i++) {
+      final style = CardInfo.values[i % CardInfo.values.length];
+      cards.add(_buildRealCategoryCard(homeCategories[i], style));
+    }
+
+    return SizedBox(height: 95, child: InfiniteCarousel(items: cards));
   }
 
-  Widget _buildCategoryCard(CardInfo info) {
+  Widget _buildRealCategoryCard(Map<String, dynamic> cat, CardInfo style) {
+    final String name = (cat['name'] ?? 'Categoría').toString();
+    final String imageJpg = (cat['imageJpg'] ?? '').toString();
+    final String imagePng = (cat['imagePng'] ?? '').toString();
+
     return InkWell(
-      onTap: () => Navigator.pushNamed(context, '/tienda'),
+      onTap: () {
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => CategoryPage(
+              category: {
+                'id': cat['id'],
+                'label': name,
+                'icon': style.icon,
+                'bg': AppColors.white,
+                'color': AppColors.green600,
+                'imageJpg': imageJpg,
+                'imagePng': imagePng,
+              },
+            ),
+          ),
+        );
+      },
       borderRadius: BorderRadius.circular(16),
       child: Container(
         margin: const EdgeInsets.fromLTRB(6, 8, 6, 8),
+        padding: const EdgeInsets.symmetric(horizontal: 6),
         decoration: BoxDecoration(
-          color: info.backgroundColor,
+          color: style.backgroundColor,
           borderRadius: BorderRadius.circular(16),
           boxShadow: [
             BoxShadow(
@@ -532,13 +524,34 @@ class _ProductsScreenState extends State<ProductsScreen> {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(info.icon, color: info.color, size: 28),
+              SizedBox(
+                width: 30,
+                height: 30,
+                child: imageJpg.isNotEmpty
+                    ? CachedNetworkImage(
+                        imageUrl: imageJpg,
+                        fit: BoxFit.contain,
+                        placeholder: (_, __) =>
+                            Icon(style.icon, color: style.color, size: 26),
+                        errorWidget: (_, __, ___) => imagePng.isNotEmpty
+                            ? CachedNetworkImage(
+                                imageUrl: imagePng,
+                                fit: BoxFit.contain,
+                                errorWidget: (_, __, ___) => Icon(
+                                  style.icon,
+                                  color: style.color,
+                                  size: 26,
+                                ),
+                              )
+                            : Icon(style.icon, color: style.color, size: 26),
+                      )
+                    : Icon(style.icon, color: style.color, size: 26),
+              ),
               const SizedBox(height: 6),
               SizedBox(
-                width: 80,
-                // ← TRADUCCIÓN AUTOMÁTICA DE CATEGORÍAS
+                width: 84,
                 child: AutoText(
-                  info.label,
+                  name.toUpperCase(),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.center,
@@ -650,7 +663,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                   ],
                 ),
                 child: const Icon(
-                  Icons.smart_toy_outlined,
+                  Icons.support_agent_rounded,
                   color: AppColors.white,
                   size: 36,
                 ),
@@ -671,7 +684,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                     const SizedBox(height: 4),
                     // ← TRADUCCIÓN
                     AutoText(
-                      'Consulta con nuestro asistente farmacéutico inteligente',
+                      'Consulta directamente con nuestro equipo farmacéutico',
                       style: AppText.small.copyWith(
                         color: AppColors.textDark.withOpacity(0.6),
                         height: 1.3,
@@ -680,31 +693,30 @@ class _ProductsScreenState extends State<ProductsScreen> {
                     ),
                     const SizedBox(height: 10),
 
-                    // Badge "Próximamente"
+                    // Badge "Atención directa"
                     Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 12,
                         vertical: 6,
                       ),
                       decoration: BoxDecoration(
-                        color: AppColors.purple100,
+                        color: AppColors.green50,
                         borderRadius: BorderRadius.circular(20),
-                        border: Border.all(color: AppColors.purple200),
+                        border: Border.all(color: AppColors.green200),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           const Icon(
-                            Icons.schedule,
+                            Icons.chat_bubble_outline_rounded,
                             size: 14,
-                            color: AppColors.purple600,
+                            color: AppColors.green600,
                           ),
                           const SizedBox(width: 6),
-                          // ← TRADUCCIÓN
                           AutoText(
-                            'Próximamente',
+                            'Atención farmacéutica',
                             style: AppText.small.copyWith(
-                              color: AppColors.purple600,
+                              color: AppColors.green700,
                               fontWeight: FontWeight.w600,
                               fontSize: 11,
                             ),
@@ -853,6 +865,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                     id: product['id'] ?? 0,
                     name: product['name'] ?? '',
                     image: product['image'] ?? '',
+                    price: (product['price'] as num?)?.toDouble() ?? 0.0,
                   );
                 },
               ),
@@ -1393,12 +1406,14 @@ class ProductCard extends StatelessWidget {
   final int id;
   final String name;
   final String image;
+  final double price;
 
   const ProductCard({
     super.key,
     required this.id,
     required this.name,
     required this.image,
+    this.price = 0.0,
   });
 
   @override
@@ -1472,20 +1487,35 @@ class ProductCard extends StatelessWidget {
               ),
             ),
 
-            // NOMBRE (Los nombres de productos generalmente no se traducen)
+            // NOMBRE Y PRECIO
             Expanded(
-              flex: 1,
+              flex: 2,
               child: Padding(
                 padding: const EdgeInsets.all(10),
-                child: Text(
-                  name,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppText.body.copyWith(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    height: 1.2,
-                  ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppText.body.copyWith(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        height: 1.2,
+                      ),
+                    ),
+                    if (price > 0)
+                      Text(
+                        "${price.toStringAsFixed(2)} €",
+                        style: AppText.body.copyWith(
+                          fontSize: 14,
+                          fontWeight: FontWeight.bold,
+                          color: AppColors.green700,
+                        ),
+                      ),
+                  ],
                 ),
               ),
             ),
