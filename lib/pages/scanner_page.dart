@@ -80,54 +80,141 @@ class _ScannerPageState extends State<ScannerPage> {
   }
 
   // ═══════════════════════════════════════════════════════════
-  // BUSCAR PRODUCTO POR EAN EN LA API
+  // NORMALIZAR CÓDIGO DE BARRAS (EAN-13, UPC, CN ESPAÑOL, GS1 DATAMATRIX)
   // ═══════════════════════════════════════════════════════════
-  Future<void> _searchProductByEAN(String ean) async {
-    try {
-      // Buscar por EAN13 (código de barras estándar)
-      final url = Uri.parse(
-        "$baseUrl/api/products?ws_key=$apiKey&output_format=JSON&display=full&filter[ean13]=$ean",
-      );
+  Map<String, dynamic> _extractBarcodeCandidates(String rawCode) {
+    // Limpiar prefijos Symbology ID (]d2, ]C1, ]E0) y caracteres de control FNC1
+    String cleaned = rawCode
+        .trim()
+        .replaceFirst(RegExp(r'^\][A-Za-z][0-9]'), '')
+        .replaceAll('\u001d', '')
+        .trim();
 
-      final response = await http.get(url).timeout(ApiConfig.defaultTimeout);
+    final Set<String> eanCandidates = {};
+    final Set<String> refCandidates = {};
+
+    // 1. GS1 DataMatrix / GS1-128 de medicamentos europeos (SEVeM): empieza por (01) + GTIN-14
+    final gs1Match = RegExp(r'^(?:\(01\)|01)(\d{14})').firstMatch(cleaned);
+    if (gs1Match != null) {
+      final gtin14 = gs1Match.group(1)!;
+      final eanFromGtin = gtin14.startsWith('0')
+          ? gtin14.substring(1)
+          : gtin14;
+      eanCandidates.add(eanFromGtin);
+      cleaned = eanFromGtin;
+    }
+
+    // Extraer solo dígitos si es un código numérico estándar
+    final digitsOnly = cleaned.replaceAll(RegExp(r'\D'), '');
+
+    if (cleaned.isNotEmpty) {
+      eanCandidates.add(cleaned);
+      refCandidates.add(cleaned);
+    }
+
+    if (digitsOnly.isNotEmpty) {
+      eanCandidates.add(digitsOnly);
+
+      // UPC-A (12 dígitos) -> probar también con 0 delante (EAN-13)
+      if (digitsOnly.length == 12) {
+        eanCandidates.add('0$digitsOnly');
+      }
+      // EAN-13 que empieza por 0 -> probar también sin el 0 inicial
+      if (digitsOnly.length == 13 && digitsOnly.startsWith('0')) {
+        eanCandidates.add(digitsOnly.substring(1));
+      }
+
+      // 2. Código Nacional español en formato EAN-13: 847000 + 6 dígitos CN + dígito control
+      if (digitsOnly.length == 13 && digitsOnly.startsWith('847000')) {
+        final cn6 = digitsOnly.substring(6, 12);
+        final cnTrimmed = cn6.replaceFirst(RegExp(r'^0+'), '');
+        refCandidates.add(cn6);
+        if (cnTrimmed.isNotEmpty) refCandidates.add(cnTrimmed);
+      }
+
+      // 3. Código Nacional directo (6 o 7 dígitos)
+      if (digitsOnly.length == 6 || digitsOnly.length == 7) {
+        final cn6 = digitsOnly.substring(0, 6);
+        final cnTrimmed = cn6.replaceFirst(RegExp(r'^0+'), '');
+        refCandidates.add(digitsOnly);
+        refCandidates.add(cn6);
+        if (cnTrimmed.isNotEmpty) refCandidates.add(cnTrimmed);
+      }
+    }
+
+    return {
+      'displayCode': cleaned.isNotEmpty ? cleaned : rawCode.trim(),
+      'eans': eanCandidates.toList(),
+      'refs': refCandidates.toList(),
+    };
+  }
+
+  Future<List<dynamic>> _queryProductsByFilter(
+    String field,
+    List<String> values,
+  ) async {
+    final valid = values.where((v) => v.isNotEmpty).toList();
+    if (valid.isEmpty) return [];
+
+    final encodedValues = valid.map(Uri.encodeQueryComponent).join('|');
+    final filterParam = valid.length == 1 ? encodedValues : '[$encodedValues]';
+
+    final url = Uri.parse(
+      "$baseUrl/api/products?ws_key=$apiKey&output_format=JSON"
+      "&display=[id,name,price,id_default_image,id_tax_rules_group,ean13,reference]"
+      "&filter[active]=1&filter[$field]=$filterParam",
+    );
+
+    final response = await http.get(url).timeout(ApiConfig.defaultTimeout);
+    if (response.statusCode != 200) return [];
+
+    final decoded = jsonDecode(response.body);
+    return ApiConfig.extractPrestashopList(decoded, "products", "product");
+  }
+
+  // ═══════════════════════════════════════════════════════════
+  // BUSCAR PRODUCTO POR EAN / CÓDIGO NACIONAL / DATAMATRIX EN LA API
+  // ═══════════════════════════════════════════════════════════
+  Future<void> _searchProductByEAN(String rawCode) async {
+    final parsedCodes = _extractBarcodeCandidates(rawCode);
+    final String displayCode = parsedCodes['displayCode'] as String;
+    final List<String> eans = parsedCodes['eans'] as List<String>;
+    final List<String> refs = parsedCodes['refs'] as List<String>;
+
+    if (displayCode.isEmpty) {
+      _resetScanner();
+      return;
+    }
+
+    try {
+      // 1. Buscar primero por EAN-13 (fabricante o 847000)
+      List<dynamic> products = await _queryProductsByFilter('ean13', eans);
+
+      // 2. Si no aparece en ean13, buscar por reference (Código Nacional CN español)
+      if (products.isEmpty && refs.isNotEmpty) {
+        products = await _queryProductsByFilter('reference', refs);
+      }
 
       if (!mounted) return;
 
-      if (response.statusCode == 200) {
-        final decoded = jsonDecode(response.body);
-        final List products = ApiConfig.extractPrestashopList(
-          decoded,
-          "products",
-          "product",
-        );
+      if (products.isNotEmpty) {
+        final product = products.first as Map<String, dynamic>;
+        final parsed = _parseProduct(product);
+        final stock = await ApiConfig.getAvailableStock(parsed["id"] as int);
+        if (!mounted) return;
+        parsed["stock"] = stock;
 
-        if (products.isNotEmpty) {
-          // Producto encontrado
-          final product = products.first as Map<String, dynamic>;
-          final parsed = _parseProduct(product);
-          final stock = await ApiConfig.getAvailableStock(parsed["id"] as int);
-          if (!mounted) return;
-          parsed["stock"] = stock;
+        setState(() {
+          _foundProduct = parsed;
+          _isSearching = false;
+        });
 
-          setState(() {
-            _foundProduct = parsed;
-            _isSearching = false;
-          });
-
-          // Mostrar modal con el producto
-          _showProductModal();
-        } else {
-          // Producto no encontrado
-          setState(() {
-            _isSearching = false;
-          });
-          _showNotFoundModal(ean);
-        }
+        _showProductModal();
       } else {
         setState(() {
           _isSearching = false;
         });
-        _showErrorModal();
+        _showNotFoundModal(displayCode);
       }
     } catch (e) {
       debugPrint("Error buscando producto: $e");
@@ -417,6 +504,7 @@ class _ScannerPageState extends State<ScannerPage> {
   // RESETEAR ESCÁNER
   // ═══════════════════════════════════════════════════════════
   void _resetScanner() {
+    if (!mounted) return;
     setState(() {
       _isScanning = true;
       _isSearching = false;
@@ -428,11 +516,16 @@ class _ScannerPageState extends State<ScannerPage> {
   // ═══════════════════════════════════════════════════════════
   // TOGGLE FLASH
   // ═══════════════════════════════════════════════════════════
-  void _toggleFlash() {
-    _scannerController?.toggleTorch();
-    setState(() {
-      _isFlashOn = !_isFlashOn;
-    });
+  Future<void> _toggleFlash() async {
+    try {
+      await _scannerController?.toggleTorch();
+      if (!mounted) return;
+      setState(() {
+        _isFlashOn = !_isFlashOn;
+      });
+    } catch (e) {
+      debugPrint("Error alternando flash: $e");
+    }
   }
 
   // ═══════════════════════════════════════════════════════════
@@ -562,6 +655,47 @@ class _ScannerPageState extends State<ScannerPage> {
             MobileScanner(
               controller: _scannerController!,
               onDetect: _onBarcodeDetected,
+              errorBuilder: (context, error) {
+                final isPermissionError =
+                    error.errorCode == MobileScannerErrorCode.permissionDenied;
+                return Center(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 32),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          isPermissionError
+                              ? Icons.no_photography_outlined
+                              : Icons.videocam_off_outlined,
+                          color: AppColors.white,
+                          size: 56,
+                        ),
+                        const SizedBox(height: 16),
+                        AutoText(
+                          isPermissionError
+                              ? "Permiso de cámara denegado"
+                              : "No se pudo iniciar la cámara",
+                          style: AppText.subtitle.copyWith(
+                            color: AppColors.white,
+                          ),
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 8),
+                        AutoText(
+                          isPermissionError
+                              ? "Activa el permiso de cámara en los ajustes del móvil para escanear códigos de barras."
+                              : "Comprueba que la cámara esté disponible e inténtalo de nuevo.",
+                          style: AppText.small.copyWith(
+                            color: Colors.white70,
+                          ),
+                          textAlign: TextAlign.center,
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
             ),
 
           // ═══════════════════════════════════════════

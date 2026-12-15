@@ -1,7 +1,7 @@
 name: app_farmacia
 description: "App de la Farmacia Guerrero Zieza"
 publish_to: "none"
-version: 1.0.1+2
+version: 1.0.2+3
 
 environment:
   sdk: ^3.9.2
@@ -14,6 +14,7 @@ dependencies:
   shared_preferences: ^2.2.2
   url_launcher: ^6.2.4
   mobile_scanner: ^7.0.0
+  webview_flutter: ^4.4.2
   translator: ^1.0.0
   provider: ^6.1.1
 

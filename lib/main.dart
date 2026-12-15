@@ -663,7 +663,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                   ],
                 ),
                 child: const Icon(
-                  Icons.support_agent_rounded,
+                  Icons.smart_toy_outlined,
                   color: AppColors.white,
                   size: 36,
                 ),
@@ -684,7 +684,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                     const SizedBox(height: 4),
                     // ← TRADUCCIÓN
                     AutoText(
-                      'Consulta directamente con nuestro equipo farmacéutico',
+                      'Consulta con nuestro asistente farmacéutico inteligente',
                       style: AppText.small.copyWith(
                         color: AppColors.textDark.withOpacity(0.6),
                         height: 1.3,
@@ -693,7 +693,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                     ),
                     const SizedBox(height: 10),
 
-                    // Badge "Atención directa"
+                    // Badge "Disponible ahora"
                     Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 12,
@@ -714,7 +714,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                           ),
                           const SizedBox(width: 6),
                           AutoText(
-                            'Atención farmacéutica',
+                            'Disponible ahora',
                             style: AppText.small.copyWith(
                               color: AppColors.green700,
                               fontWeight: FontWeight.w600,

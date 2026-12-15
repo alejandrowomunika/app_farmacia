@@ -28,6 +28,8 @@
 		<string>LaunchScreen</string>
 		<key>UIMainStoryboardFile</key>
 		<string>Main</string>
+		<key>NSMicrophoneUsageDescription</key>
+		<string>El chatbot necesita acceso al micrófono para funciones de voz</string>
 		<!-- ═══════════════════════════════════════════════ -->
 		<!-- PERMISOS PARA CÁMARA (ESCÁNER) -->
 		<!-- ═══════════════════════════════════════════════ -->

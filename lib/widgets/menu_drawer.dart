@@ -59,8 +59,8 @@ class _MenuDrawerState extends State<MenuDrawer> {
                           onTap: () => _navigateTo(context, '/tienda'),
                         ),
                         _MenuLink(
-                          icon: Icons.support_agent_rounded,
-                          label: "Atención farmacéutica",
+                          icon: Icons.chat_rounded,
+                          label: "Chat",
                           onTap: () => _navigateTo(context, '/chat'),
                         ),
                         _MenuLink(
